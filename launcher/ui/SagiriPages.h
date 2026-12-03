@@ -43,6 +43,8 @@ class InstancePage : public QWidget {
     void playRequested(const QString& id);
     void exploreRequested(const QString& id);
     void advancedRequested(const QString& id);
+    void iconRequested(const QString& id);
+    void deleteRequested(const QString& id);
     void toast(const QString& text);
 
    private:
@@ -98,10 +100,14 @@ class SkinsPage : public QWidget, public SkinProvider {
     void addFile(const QString& file);
     void editSelected();
     void removeSelected();
+    void updateControls();
 
     MinecraftAccountPtr m_acct;
     SkinList* m_list = nullptr;
     QString m_selected;
+    QString m_current;
+    QLabel* m_pill = nullptr;
+    QWidget* m_applyRow = nullptr;
     QLabel* m_tag = nullptr;
     SkinOpenGLWindow* m_preview = nullptr;
     QLabel* m_previewLabel = nullptr;

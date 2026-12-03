@@ -21,6 +21,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPainter>
@@ -169,6 +170,30 @@ InstancePage::InstancePage(QWidget* parent) : QWidget(parent)
     gear->setToolTip(tr("Ajustes avanzados de la instancia (versiones, Java, componentes)"));
     gear->setMinimumHeight(44);
     head->addWidget(gear);
+    auto* more = new QPushButton(this);
+    more->setIcon(Sagiri::icon("dots", Qt::white, 18));
+    more->setCursor(Qt::PointingHandCursor);
+    more->setMinimumHeight(44);
+    connect(more, &QPushButton::clicked, this, [this, more]() {
+        QMenu menu(this);
+        QAction* openDir = menu.addAction(tr("Abrir carpeta"));
+        QAction* icon = menu.addAction(tr("Cambiar icono"));
+        QAction* del = menu.addAction(tr("Eliminar instancia"));
+        menu.addSeparator();
+        QAction* adv = menu.addAction(tr("Ajustes avanzados..."));
+        QAction* chosen = menu.exec(more->mapToGlobal(QPoint(0, more->height())));
+        if (chosen == openDir) {
+            if (auto* inst = APPLICATION->instances()->getInstanceById(m_id))
+                QDesktopServices::openUrl(QUrl::fromLocalFile(inst->instanceRoot()));
+        } else if (chosen == icon) {
+            emit iconRequested(m_id);
+        } else if (chosen == del) {
+            emit deleteRequested(m_id);
+        } else if (chosen == adv) {
+            emit advancedRequested(m_id);
+        }
+    });
+    head->addWidget(more);
     v->addLayout(head);
 
     // pestanas
@@ -632,13 +657,16 @@ SkinsPage::SkinsPage(QWidget* parent) : QWidget(parent)
     auto* h = new QHBoxLayout(this);
     h->setContentsMargins(0, 0, 0, 0);
     h->setSpacing(24);
-
-    // izquierda: nombre, vista 3D y botones
     auto* left = new QVBoxLayout();
     left->addWidget(new QLabel(tr("<h1>Selector de skin</h1>")));
+    m_pill = new QLabel(tr("Previsualizando"), this);
+    m_pill->setAlignment(Qt::AlignCenter);
+    m_pill->setStyleSheet("background:rgba(59,130,246,0.25);border:1px solid rgba(59,130,246,0.7);border-radius:12px;padding:3px 12px;font-weight:600;");
+    m_pill->hide();
+    left->addWidget(m_pill, 0, Qt::AlignHCenter);
     m_tag = new QLabel(this);
     m_tag->setAlignment(Qt::AlignCenter);
-    m_tag->setStyleSheet("background:rgba(0,0,0,0.35);border-radius:8px;padding:6px 14px;font-weight:700;font-family:Consolas,monospace;font-size:16px;");
+    m_tag->setStyleSheet("background:rgba(255,255,255,0.08);border-radius:8px;padding:6px 14px;font-weight:700;font-family:Consolas,monospace;font-size:16px;");
     left->addWidget(m_tag, 0, Qt::AlignHCenter);
     QWidget* previewWidget = nullptr;
     if (SkinOpenGLWindow::hasOpenGL()) {
@@ -655,15 +683,18 @@ SkinsPage::SkinsPage(QWidget* parent) : QWidget(parent)
     drag->setAlignment(Qt::AlignCenter);
     drag->setStyleSheet("color:#9aa7c7;");
     left->addWidget(drag);
-    left->addWidget(Sagiri::makeButton(this, tr("Usar esta skin"), true, [this]() { apply(); }, "check"));
+    m_applyRow = new QWidget(this);
+    auto* ar = new QHBoxLayout(m_applyRow);
+    ar->setContentsMargins(0, 0, 0, 0);
+    ar->addWidget(Sagiri::makeButton(m_applyRow, tr("Restablecer"), false, [this]() { select(m_current); rebuild(); }, "undo"));
+    ar->addWidget(Sagiri::makeButton(m_applyRow, tr("Aplicar"), true, [this]() { apply(); }, "check"));
+    m_applyRow->hide();
+    left->addWidget(m_applyRow);
     left->addWidget(Sagiri::makeButton(this, tr("Editar skin"), false, [this]() { editSelected(); }, "edit"));
-    left->addWidget(Sagiri::makeButton(this, tr("Eliminar"), false, [this]() { removeSelected(); }, "trash"));
     auto* leftW = new QWidget(this);
     leftW->setLayout(left);
     leftW->setFixedWidth(340);
     h->addWidget(leftW);
-
-    // derecha: skins guardadas
     auto* right = new QVBoxLayout();
     right->addWidget(new QLabel(tr("<h2>Skins guardadas</h2>")));
     m_info = new QLabel(this);
@@ -703,6 +734,7 @@ void SkinsPage::reload()
         const int row = m_list->getSelectedAccountSkin();
         if (row >= 0)
             m_selected = m_list->data(m_list->index(row), Qt::UserRole).toString();
+        m_current = m_selected;
     }
     m_tag->setText(m_acct->profileName());
     rebuild();
@@ -715,9 +747,8 @@ void SkinsPage::rebuild()
     if (!m_list)
         return;
     int n = 0;
-    // tarjeta "Anadir skin"
     auto* add = new Sagiri::LinkCard(m_gridHost);
-    add->setFixedSize(200, 330);
+    add->setFixedSize(200, 340);
     add->setStyleSheet("QFrame{border:1px dashed rgba(255,255,255,0.35);border-radius:16px;background:transparent;}");
     auto* av = new QVBoxLayout(add);
     av->setAlignment(Qt::AlignCenter);
@@ -742,10 +773,11 @@ void SkinsPage::rebuild()
         auto* skin = m_list->skin(key);
         if (!skin)
             continue;
+        const bool selected = (key == m_selected);
         auto* c = new Sagiri::LinkCard(m_gridHost);
         c->setObjectName("card");
-        c->setFixedSize(200, 330);
-        if (key == m_selected)
+        c->setFixedSize(200, 340);
+        if (selected)
             c->setStyleSheet("#card{border:2px solid #ffffff;}");
         auto* v = new QVBoxLayout(c);
         v->setContentsMargins(10, 12, 10, 12);
@@ -754,11 +786,14 @@ void SkinsPage::rebuild()
         img->setPixmap(frontView(skin->getTexture(), skin->getModel() == SkinModel::SLIM, 8));
         img->setStyleSheet("border:0;background:transparent;");
         v->addWidget(img, 1);
-        auto* nm = new QLabel(skin->name(), c);
-        nm->setAlignment(Qt::AlignCenter);
-        nm->setStyleSheet("border:0;color:#9aa7c7;");
-        v->addWidget(nm);
-        if (key == m_selected) {
+        if (selected) {
+            auto* row = new QHBoxLayout();
+            auto* edit = Sagiri::makeButton(c, tr("Editar"), true, [this]() { editSelected(); }, "edit");
+            auto* del = Sagiri::makeButton(c, QString(), false, [this]() { removeSelected(); }, "trash");
+            del->setProperty("danger", true);
+            row->addWidget(edit);
+            row->addWidget(del);
+            v->addLayout(row);
             auto* ck = new QLabel(c);
             QPixmap pm(28, 28);
             pm.fill(Qt::transparent);
@@ -774,6 +809,18 @@ void SkinsPage::rebuild()
             ck->setStyleSheet("border:0;background:transparent;");
             ck->move(160, 10);
             ck->show();
+        } else {
+            auto* nm = new QLabel(skin->name(), c);
+            nm->setAlignment(Qt::AlignCenter);
+            nm->setStyleSheet("border:0;color:#9aa7c7;");
+            v->addWidget(nm);
+            if (key == m_current) {
+                auto* dot = new QLabel(c);
+                dot->setFixedSize(10, 10);
+                dot->setStyleSheet("background:#1bd96a;border-radius:5px;border:0;");
+                dot->move(180, 12);
+                dot->show();
+            }
         }
         connect(c, &Sagiri::LinkCard::clicked, this, [this, key]() {
             select(key);
@@ -784,9 +831,17 @@ void SkinsPage::rebuild()
     }
 }
 
+void SkinsPage::updateControls()
+{
+    const bool previewing = !m_selected.isEmpty() && m_selected != m_current;
+    m_pill->setVisible(previewing);
+    m_applyRow->setVisible(previewing);
+}
+
 void SkinsPage::select(const QString& key)
 {
     m_selected = key;
+    updateControls();
     auto* skin = m_list ? m_list->skin(key) : nullptr;
     if (!skin)
         return;
@@ -889,6 +944,9 @@ void SkinsPage::apply()
         return;
     }
     skin->setURL(m_acct->accountData()->minecraftProfile.skin.url);
+    m_current = m_selected;
+    updateControls();
+    rebuild();
     emit toast(tr("Skin aplicada a tu cuenta."));
 }
 

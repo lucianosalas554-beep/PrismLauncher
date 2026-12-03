@@ -3,17 +3,20 @@
 
 #include <QAbstractButton>
 #include <QButtonGroup>
-#include <QCloseEvent>
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QCryptographicHash>
+#include <QCursor>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFontDatabase>
+#include <QFontMetrics>
 #include <QFrame>
 #include <QGraphicsOpacityEffect>
 #include <QGridLayout>
@@ -22,6 +25,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QMouseEvent>
@@ -29,11 +33,11 @@
 #include <QPainterPath>
 #include <QPropertyAnimation>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QSlider>
 #include <QSpinBox>
 #include <QStackedWidget>
-#include <QTabWidget>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QVBoxLayout>
@@ -43,8 +47,8 @@
 
 #include "Application.h"
 #include "BaseInstance.h"
-#include "InstanceList.h"
 #include "InstanceImportTask.h"
+#include "InstanceList.h"
 #include "SagiriCore.h"
 #include "SagiriPages.h"
 #include "icons/IconList.h"
@@ -314,297 +318,130 @@ class Backdrop : public QWidget {
 
 }  // namespace
 
-// ------------------------------------------------------------- BloqueCarousel
-BloqueCarousel::BloqueCarousel(QWidget* parent) : QWidget(parent)
-{
-    setMinimumHeight(300);
-    m_play = action(this, tr("Jugar"), true, [this]() { emit playRequested(currentId()); }, "play");
-    m_edit = action(this, tr("Editar"), false, [this]() { emit editRequested(currentId()); }, "edit");
-    m_prev = action(this, QString(), false, [this]() { goTo(m_cur - 1); }, "chevl");
-    m_next = action(this, QString(), false, [this]() { goTo(m_cur + 1); }, "chevr");
-    m_prev->setFixedSize(42, 42);
-    m_next->setFixedSize(42, 42);
-    m_play->setFixedSize(140, 44);
-    m_edit->setFixedSize(100, 44);
-    m_anim.setDuration(380);
-    m_anim.setEasingCurve(QEasingCurve::OutCubic);
-    connect(&m_anim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
-        m_pos = v.toDouble();
-        update();
-    });
-    connect(&m_anim, &QVariantAnimation::finished, this, [this]() {
-        m_play->setVisible(!m_items.isEmpty());
-        m_edit->setVisible(!m_items.isEmpty());
-        layoutButtons();
-    });
-}
+namespace {
 
-void BloqueCarousel::setItems(const QList<Item>& items)
-{
-    const QString keep = currentId();
-    m_items = items;
-    m_cur = 0;
-    for (int i = 0; i < m_items.size(); ++i) {
-        if (m_items[i].id == keep)
-            m_cur = i;
-    }
-    m_anim.stop();
-    m_pos = m_cur;
-    m_play->setVisible(!m_items.isEmpty());
-    m_edit->setVisible(!m_items.isEmpty());
-    m_prev->setVisible(m_items.size() > 1);
-    m_next->setVisible(m_items.size() > 1);
-    layoutButtons();
-    update();
-}
+struct InstInfo {
+    QString id, name, loader, mc;
+    QIcon icon;
+    qint64 last = 0;
+    qint64 played = 0;
+};
 
-void BloqueCarousel::select(const QString& id)
+QList<InstInfo> collectInstances()
 {
-    for (int i = 0; i < m_items.size(); ++i) {
-        if (m_items[i].id == id) {
-            goTo(i);
-            return;
+    QList<InstInfo> out;
+    auto* list = APPLICATION->instances();
+    for (int i = 0; i < list->count(); ++i) {
+        auto* inst = list->at(i);
+        InstInfo x;
+        x.id = inst->id();
+        x.name = inst->name();
+        x.icon = APPLICATION->icons()->getIcon(inst->iconKey());
+        if (auto* pp = inst->getPackProfile()) {
+            x.loader = loaderName(pp);
+            x.mc = pp->getComponentVersion("net.minecraft");
         }
+        x.last = inst->lastLaunch();
+        x.played = qint64(inst->totalTimePlayed());
+        out << x;
     }
+    return out;
 }
 
-QString BloqueCarousel::currentId() const
+struct Cat {
+    const char* label;
+    const char* facet;
+};
+const Cat kCatModpack[] = { { "Aventura", "adventure" }, { "Combate", "combat" }, { "Desafiante", "challenging" }, { "Ligero", "lightweight" },
+                            { "Magia", "magic" }, { "Misiones", "quests" }, { "Multijugador", "multiplayer" }, { "Optimizacion", "optimization" },
+                            { "Tecnologia", "technology" } };
+const Cat kCatMod[] = { { "Aventura", "adventure" }, { "Decoracion", "decoration" }, { "Equipamiento", "equipment" }, { "Comida", "food" },
+                        { "Biblioteca", "library" }, { "Magia", "magic" }, { "Mobs", "mobs" }, { "Optimizacion", "optimization" },
+                        { "Almacenamiento", "storage" }, { "Tecnologia", "technology" }, { "Transporte", "transportation" }, { "Utilidad", "utility" },
+                        { "Generacion del mundo", "worldgen" } };
+const Cat kCatRes[] = { { "Combate", "combat" }, { "Maldito", "cursed" }, { "Decoracion", "decoration" }, { "Con mods", "modded" },
+                        { "Realista", "realistic" }, { "Simplista", "simplistic" }, { "Tematico", "themed" }, { "Ajustes", "tweaks" },
+                        { "Utilidad", "utility" }, { "Estilo vanilla", "vanilla-like" } };
+const Cat kCatShader[] = { { "Caricatura", "cartoon" }, { "Maldito", "cursed" }, { "Fantasia", "fantasy" }, { "Realista", "realistic" },
+                           { "Semi realista", "semi-realistic" }, { "Estilo vanilla", "vanilla-like" } };
+
+QString agoText(const QString& iso)
 {
-    return (m_cur >= 0 && m_cur < m_items.size()) ? m_items[m_cur].id : QString();
+    const QDateTime t = QDateTime::fromString(iso, Qt::ISODate);
+    if (!t.isValid())
+        return QString();
+    const qint64 days = t.daysTo(QDateTime::currentDateTime());
+    if (days <= 0)
+        return QObject::tr("Hoy");
+    if (days < 30)
+        return QObject::tr("Hace %1 dias").arg(days);
+    if (days < 365)
+        return QObject::tr("Hace %1 meses").arg(days / 30);
+    return QObject::tr("Hace %1 anos").arg(days / 365);
 }
 
-void BloqueCarousel::goTo(int i)
+// Fila de resultado estilo Modrinth: icono grande, titulo y autor, descripcion, etiquetas y estadisticas a la derecha.
+QFrame* discoverRow(QWidget* parent, const QJsonObject& h, const QString& btnText, const std::function<void()>& fn)
 {
-    if (m_items.isEmpty())
-        return;
-    i = qBound(0, i, int(m_items.size()) - 1);
-    if (i == m_cur)
-        return;
-    m_cur = i;
-    m_play->hide();
-    m_edit->hide();
-    m_anim.stop();
-    m_anim.setStartValue(m_pos);
-    m_anim.setEndValue(double(i));
-    m_anim.start();
-    emit currentChanged(currentId());
-}
+    auto* f = new QFrame(parent);
+    f->setObjectName("card");
+    auto* row = new QHBoxLayout(f);
+    row->setContentsMargins(14, 12, 16, 12);
+    row->setSpacing(16);
+    auto* ic = new QLabel(f);
+    ic->setFixedSize(96, 96);
+    ic->setAlignment(Qt::AlignCenter);
+    ic->setPixmap(Sagiri::icon("box", QColor(255, 255, 255, 150), 44).pixmap(44, 44));
+    ic->setStyleSheet("background:rgba(255,255,255,0.06);border-radius:16px;");
+    const QString iconUrl = h.value("icon_url").toString();
+    if (!iconUrl.isEmpty())
+        Http::get().pixmap(QUrl(iconUrl), ic, [ic](const QPixmap& p) { ic->setPixmap(Sagiri::roundedPixmap(p, 96, 96, 16)); });
+    row->addWidget(ic, 0, Qt::AlignTop);
 
-void BloqueCarousel::resizeEvent(QResizeEvent*)
-{
-    layoutButtons();
-}
-
-void BloqueCarousel::layoutButtons()
-{
-    const double W = qMin(width() * 0.56, 560.0), H = height() - 24.0, cx = width() / 2.0, cy = height() / 2.0;
-    m_play->move(int(cx - W / 2 + 28), int(cy + H / 2 - 74));
-    m_edit->move(int(cx - W / 2 + 28 + 150), int(cy + H / 2 - 74));
-    m_prev->move(8, height() / 2 - 21);
-    m_next->move(width() - 50, height() / 2 - 21);
-    m_prev->raise();
-    m_next->raise();
-}
-
-void BloqueCarousel::mousePressEvent(QMouseEvent* e)
-{
-    for (int k = m_hit.size() - 1; k >= 0; --k) {
-        if (m_hit[k].second.contains(e->position())) {
-            goTo(m_hit[k].first);
-            return;
-        }
+    auto* mid = new QVBoxLayout();
+    mid->setSpacing(6);
+    auto* t = new QLabel(QString("<span style='font-size:16px'><b>%1</b></span> <span style='color:#9aa7c7'> por %2</span>")
+                             .arg(h.value("title").toString().toHtmlEscaped(), h.value("author").toString().toHtmlEscaped()),
+                         f);
+    t->setWordWrap(true);
+    mid->addWidget(t);
+    auto* d = new QLabel(clip(h.value("description").toString(), 170), f);
+    d->setWordWrap(true);
+    d->setStyleSheet("color:#b9c2da;");
+    mid->addWidget(d);
+    auto* tags = new QHBoxLayout();
+    tags->setSpacing(6);
+    int shown = 0;
+    for (const auto& cv : h.value("display_categories").toArray()) {
+        if (shown++ >= 5)
+            break;
+        auto* chip = new QLabel(cv.toString(), f);
+        chip->setProperty("chip", true);
+        tags->addWidget(chip);
     }
+    tags->addStretch(1);
+    mid->addLayout(tags);
+    mid->addStretch(1);
+    row->addLayout(mid, 1);
+
+    auto* right = new QVBoxLayout();
+    right->setSpacing(8);
+    right->addWidget(action(f, btnText, true, fn, "download"), 0, Qt::AlignRight);
+    auto* stats = new QLabel(f);
+    stats->setStyleSheet("color:#9aa7c7;");
+    stats->setAlignment(Qt::AlignRight);
+    stats->setText(QObject::tr("%1 descargas   -   %2 seguidores").arg(shortNum(qint64(h.value("downloads").toDouble())), shortNum(qint64(h.value("follows").toDouble()))));
+    right->addWidget(stats);
+    auto* upd = new QLabel(agoText(h.value("date_modified").toString()), f);
+    upd->setStyleSheet("color:#9aa7c7;");
+    upd->setAlignment(Qt::AlignRight);
+    right->addWidget(upd);
+    right->addStretch(1);
+    row->addLayout(right);
+    return f;
 }
 
-void BloqueCarousel::paintEvent(QPaintEvent*)
-{
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setRenderHint(QPainter::TextAntialiasing);
-    m_hit.clear();
-    if (m_items.isEmpty()) {
-        p.setPen(QColor("#8d9bb8"));
-        p.drawText(rect(), Qt::AlignCenter, tr("Todavia no hay instancias. Crea una desde Descargar."));
-        return;
-    }
-    const double W = qMin(width() * 0.56, 560.0), H = height() - 24.0, cx = width() / 2.0, cy = height() / 2.0;
-    QList<int> order;
-    for (int i = 0; i < m_items.size(); ++i) {
-        if (qAbs(i - m_pos) < 2.6)
-            order << i;
-    }
-    std::sort(order.begin(), order.end(), [this](int a, int b) { return qAbs(a - m_pos) > qAbs(b - m_pos); });
-    for (int i : order) {
-        const Item& it = m_items[i];
-        const double d = i - m_pos, ad = qMin(qAbs(d), 2.0), s = 1.0 - ad * 0.16;
-        const double w = W * s, h = H * s;
-        const QRectF r(cx + d * W * 0.78 - w / 2, cy - h / 2, w, h);
-        m_hit.append({ i, r });
-        p.save();
-        p.setOpacity(1.0 - ad * 0.28);
-        QPainterPath path;
-        path.addRoundedRect(r, 22 * s, 22 * s);
-        p.setClipPath(path);
-        QLinearGradient g(r.topLeft(), r.bottomRight());
-        g.setColorAt(0, QColor::fromHsl(it.hue, 200, 115));
-        g.setColorAt(1, QColor::fromHsl((it.hue + 55) % 360, 190, 60));
-        p.fillRect(r, g);
-        QLinearGradient sh(r.topLeft(), r.topRight());
-        sh.setColorAt(0, QColor(0, 0, 0, 170));
-        sh.setColorAt(0.7, QColor(0, 0, 0, 0));
-        p.fillRect(r, sh);
-        if (!it.icon.isNull()) {
-            const double sz = 112 * s;
-            p.drawPixmap(QRectF(r.right() - sz - 22 * s, r.top() + 22 * s, sz, sz), it.icon, QRectF(it.icon.rect()));
-        }
-        p.setPen(Qt::white);
-        QFont f = font();
-        f.setBold(true);
-        f.setPixelSize(qMax(10, int(30 * s)));
-        p.setFont(f);
-        p.drawText(QRectF(r.left() + 28 * s, r.bottom() - h * 0.52, w * 0.62, 80 * s), Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, it.name);
-        f.setBold(false);
-        f.setPixelSize(qMax(8, int(14 * s)));
-        p.setFont(f);
-        p.setPen(QColor(255, 255, 255, 220));
-        p.drawText(QRectF(r.left() + 28 * s, r.bottom() - h * 0.52 + 84 * s, w * 0.7, 24 * s), Qt::AlignLeft | Qt::AlignTop, it.sub);
-        p.restore();
-    }
-}
-
-// --------------------------------------------------------------- BloqueWindow
-BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
-{
-    setAttribute(Qt::WA_DeleteOnClose);
-    setWindowTitle("SagiriPrism");
-    resize(1320, 820);
-
-    auto* root = new Backdrop(this);
-    root->setObjectName("root");
-    setCentralWidget(root);
-    auto* h = new QHBoxLayout(root);
-    h->setContentsMargins(0, 0, 0, 0);
-    h->setSpacing(0);
-
-    // ---- barra lateral
-    auto* side = new QWidget(root);
-    side->setObjectName("side");
-    side->setAttribute(Qt::WA_StyledBackground, true);
-    side->setFixedWidth(236);
-    auto* sv = new QVBoxLayout(side);
-    sv->setContentsMargins(14, 18, 14, 14);
-    sv->setSpacing(4);
-    auto* logoRow = new QHBoxLayout();
-    auto* logoIcon = new QLabel(side);
-    logoIcon->setPixmap(Sagiri::appIcon().pixmap(32, 32));
-    m_logo = new QLabel("SagiriPrism", side);
-    m_logo->setObjectName("logo");
-    logoRow->addWidget(logoIcon);
-    logoRow->addWidget(m_logo, 1);
-    sv->addLayout(logoRow);
-    setWindowIcon(Sagiri::appIcon());
-    qApp->setWindowIcon(Sagiri::appIcon());
-
-    m_pages = new QStackedWidget(root);
-    m_nav = new QButtonGroup(this);
-    m_nav->setExclusive(true);
-    const struct {
-        const char* name;
-        const char* icon;
-    } navs[] = { { "Inicio", "home" }, { "Instancias", "box" }, { "Explorar", "store" }, { "Skins", "shirt" }, { "Videos", "video" }, { "Cuenta", "user" }, { "Ajustes", "gear" } };
-    int idx = 0;
-    for (const auto& n : navs) {
-        auto* b = new QPushButton(tr(n.name), side);
-        b->setCheckable(true);
-        b->setProperty("nav", true);
-        b->setCursor(Qt::PointingHandCursor);
-        b->setIcon(Sagiri::icon(n.icon, Qt::white, 20));
-        b->setIconSize(QSize(20, 20));
-        m_nav->addButton(b, idx++);
-        sv->addWidget(b);
-    }
-    m_nav->button(0)->setChecked(true);
-    connect(m_nav, &QButtonGroup::idClicked, this, [this](int id) { go(id); });
-
-    auto* sec = new QLabel(tr("INICIO RAPIDO"), side);
-    sec->setObjectName("sec");
-    sv->addWidget(sec);
-    m_quick = new QListWidget(side);
-    m_quick->setIconSize(QSize(28, 28));
-    sv->addWidget(m_quick, 1);
-    sv->addWidget(action(side, tr("Gestor clasico de Prism"), false, [this]() {
-        if (m_classic) {
-            m_classic->show();
-            m_classic->raise();
-        }
-    }));
-    h->addWidget(side);
-
-    // ---- zona derecha
-    auto* right = new QWidget(root);
-    auto* rv = new QVBoxLayout(right);
-    rv->setContentsMargins(26, 18, 26, 18);
-    rv->setSpacing(14);
-    auto* top = new QHBoxLayout();
-    m_search = new QLineEdit(right);
-    m_search->setPlaceholderText(tr("Buscar instancias"));
-    m_search->setMaximumWidth(520);
-    m_search->addAction(Sagiri::icon("search", Qt::white, 18), QLineEdit::LeadingPosition);
-    top->addWidget(m_search, 1);
-    top->addStretch(1);
-    m_chip = action(right, tr("Sin cuenta"), false, [this]() { go(5); });
-    m_chip->setIconSize(QSize(28, 28));
-    top->addWidget(m_chip);
-    rv->addLayout(top);
-
-    m_pages->addWidget(makeHome());       // 0
-    m_pages->addWidget(makeInstances());  // 1
-    m_pages->addWidget(makeExplore());    // 2
-    m_skins = new SkinsPage();
-    m_pages->addWidget(m_skins);          // 3
-    m_pages->addWidget(makeVideos());     // 4
-    m_pages->addWidget(makeAccount());    // 5
-    m_pages->addWidget(makeSettings());   // 6
-    m_instPage = new InstancePage();
-    m_pages->addWidget(m_instPage);       // 7 (pagina de una instancia, no esta en el menu)
-    rv->addWidget(m_pages, 1);
-    h->addWidget(right, 1);
-
-    connect(m_search, &QLineEdit::textChanged, this, [this](const QString& t) {
-        m_filter = t.trimmed();
-        refresh();
-        if (!m_filter.isEmpty())
-            go(1);
-    });
-    connect(m_quick, &QListWidget::itemClicked, this, [this](QListWidgetItem* it) { m_carousel->select(it->data(Qt::UserRole).toString()); });
-    connect(m_quick, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* it) { launch(it->data(Qt::UserRole).toString()); });
-    connect(m_carousel, &BloqueCarousel::playRequested, this, [this](const QString& id) { launch(id); });
-    connect(m_carousel, &BloqueCarousel::editRequested, this, [this](const QString& id) { editInstance(id); });
-    connect(APPLICATION->instances(), &InstanceList::instancesChanged, this, [this]() { refresh(); });
-    connect(APPLICATION->accounts(), &AccountList::defaultAccountChanged, this, [this]() { updateAccount(); });
-    connect(APPLICATION->accounts(), &AccountList::listChanged, this, [this]() { updateAccount(); });
-    connect(&Sagiri::Config::get(), &Sagiri::Config::changed, this, [this]() { applyTheme(); });
-    connect(m_instPage, &InstancePage::backRequested, this, [this]() { go(1); });
-    connect(m_instPage, &InstancePage::playRequested, this, [this](const QString& id) { launch(id); });
-    connect(m_instPage, &InstancePage::exploreRequested, this, [this](const QString& id) {
-        const int i = m_exInst->findData(id);
-        if (i >= 0)
-            m_exInst->setCurrentIndex(i);
-        go(2);
-    });
-    connect(m_instPage, &InstancePage::advancedRequested, this, [this](const QString& id) {
-        if (auto* inst = APPLICATION->instances()->getInstanceById(id))
-            APPLICATION->showInstanceWindow(inst);
-    });
-    connect(m_instPage, &InstancePage::toast, this, [this](const QString& t) { toast(t); });
-    connect(m_skins, &SkinsPage::toast, this, [this](const QString& t) { toast(t); });
-    qApp->installEventFilter(this);
-
-    applyTheme();
-    refresh();
-    updateAccount();
-    loadPopular();
-}
+}  // namespace
 
 void BloqueWindow::closeEvent(QCloseEvent* e)
 {
@@ -638,31 +475,6 @@ void BloqueWindow::applyTheme()
         centralWidget()->update();
 }
 
-void BloqueWindow::go(int page)
-{
-    if (page < 0 || page >= m_pages->count())
-        return;
-    if (auto* b = m_nav->button(page == 7 ? 1 : page))
-        b->setChecked(true);
-    if (page == m_pages->currentIndex())
-        return;
-    m_pages->setCurrentIndex(page);
-    if (auto* w = m_pages->currentWidget()) {
-        auto* eff = new QGraphicsOpacityEffect(w);
-        w->setGraphicsEffect(eff);
-        auto* a = new QPropertyAnimation(eff, "opacity", w);
-        a->setDuration(240);
-        a->setStartValue(0.0);
-        a->setEndValue(1.0);
-        connect(a, &QPropertyAnimation::finished, w, [w]() { w->setGraphicsEffect(nullptr); });
-        a->start(QAbstractAnimation::DeleteWhenStopped);
-    }
-    if (page == 3)
-        m_skins->reload();
-    if (page == 4)
-        loadFeed(m_vidTabs->checkedId() < 0 ? 0 : m_vidTabs->checkedId());
-}
-
 void BloqueWindow::toast(const QString& text)
 {
     Sagiri::playSound(text.startsWith("No ") || text.startsWith("Error") ? "err" : "note");
@@ -673,13 +485,6 @@ void BloqueWindow::toast(const QString& text)
     l->show();
     l->raise();
     QTimer::singleShot(3000, l, &QObject::deleteLater);
-}
-
-QString BloqueWindow::currentInstanceId() const
-{
-    if (m_grid && m_grid->currentItem())
-        return m_grid->currentItem()->data(Qt::UserRole).toString();
-    return m_carousel ? m_carousel->currentId() : QString();
 }
 
 QPixmap BloqueWindow::avatar(int px) const
@@ -699,28 +504,6 @@ QPixmap BloqueWindow::avatar(int px) const
     return Sagiri::icon("user", Qt::white, px).pixmap(px, px);
 }
 
-void BloqueWindow::updateAccount()
-{
-    auto acc = APPLICATION->accounts()->defaultAccount();
-    const QString name = acc ? acc->profileName() : tr("Sin cuenta");
-    m_chip->setText(name);
-    m_chip->setIcon(QIcon(avatar(28)));
-    if (m_accAvatar) {
-        m_accAvatar->setPixmap(avatar(72));
-        m_accName->setText(QString("<h2>%1</h2>").arg(name.toHtmlEscaped()));
-    }
-    if (m_accounts) {
-        m_accounts->clear();
-        auto* list = APPLICATION->accounts();
-        for (int i = 0; i < list->count(); ++i) {
-            auto a = list->at(i);
-            const bool def = (a.get() == acc.get());
-            auto* it = new QListWidgetItem(QIcon(a->getFace(40, 40)), a->profileName() + (def ? tr("  (predeterminada)") : QString()), m_accounts);
-            it->setData(Qt::UserRole, i);
-        }
-    }
-}
-
 void BloqueWindow::launch(const QString& id)
 {
     auto* inst = APPLICATION->instances()->getInstanceById(id);
@@ -728,29 +511,6 @@ void BloqueWindow::launch(const QString& id)
         Sagiri::playSound("launch");
         APPLICATION->launch(inst);
     }
-}
-
-void BloqueWindow::editInstance(const QString& id)
-{
-    if (!APPLICATION->instances()->getInstanceById(id))
-        return;
-    m_instPage->setInstance(id);
-    go(7);
-}
-
-void BloqueWindow::createInstance()
-{
-    CreateInstanceDialog dlg(this);
-    if (dlg.exec() == QDialog::Accepted) {
-        refresh();
-        toast(tr("Instancia creada."));
-    }
-}
-
-void BloqueWindow::openFolder(const QString& id)
-{
-    if (auto* inst = APPLICATION->instances()->getInstanceById(id))
-        QDesktopServices::openUrl(QUrl::fromLocalFile(inst->instanceRoot()));
 }
 
 void BloqueWindow::changeIcon(const QString& id)
@@ -763,6 +523,8 @@ void BloqueWindow::changeIcon(const QString& id)
     if (dlg.result() == QDialog::Accepted) {
         inst->setIconKey(dlg.selectedIconKey);
         refresh();
+        if (m_curInst == id)
+            m_instPage->setInstance(id);
     }
 }
 
@@ -784,149 +546,23 @@ void BloqueWindow::deleteInstance(const QString& id)
     if (!APPLICATION->instances()->trashInstance(id))
         APPLICATION->instances()->deleteInstance(id);
     toast(tr("Instancia eliminada."));
+    if (m_pages->currentIndex() == PageInstance)
+        go(PageLibrary);
 }
 
-void BloqueWindow::openSkins()
+void BloqueWindow::openFolder(const QString& id)
 {
-    auto account = APPLICATION->accounts()->defaultAccount();
-    if (account && (account->accountType() == AccountType::MSA) && !account->isActive()) {
-        SkinManageDialog dialog(this, account);
-        dialog.exec();
-    } else {
-        toast(tr("Inicia sesion con una cuenta de Microsoft para gestionar tus skins."));
+    if (auto* inst = APPLICATION->instances()->getInstanceById(id))
+        QDesktopServices::openUrl(QUrl::fromLocalFile(inst->instanceRoot()));
+}
+
+void BloqueWindow::createInstance()
+{
+    CreateInstanceDialog dlg(this);
+    if (dlg.exec() == QDialog::Accepted) {
+        refresh();
+        toast(tr("Instancia creada."));
     }
-}
-
-void BloqueWindow::refresh()
-{
-    QList<BloqueCarousel::Item> items;
-    const QString keep = currentInstanceId();
-    m_quick->clear();
-    m_grid->clear();
-    m_exInst->clear();
-    auto* list = APPLICATION->instances();
-    for (int i = 0; i < list->count(); ++i) {
-        auto* inst = list->at(i);
-        const QIcon icon = APPLICATION->icons()->getIcon(inst->iconKey());
-        m_exInst->addItem(icon, inst->name(), inst->id());
-        if (!m_filter.isEmpty() && !inst->name().contains(m_filter, Qt::CaseInsensitive))
-            continue;
-        BloqueCarousel::Item it;
-        it.id = inst->id();
-        it.name = inst->name();
-        it.sub = describe(inst);
-        it.icon = icon.pixmap(128, 128);
-        it.hue = int(qHash(it.id) % 360);
-        items << it;
-        auto* q = new QListWidgetItem(icon, inst->name(), m_quick);
-        q->setData(Qt::UserRole, it.id);
-        auto* g = new QListWidgetItem(icon, inst->name(), m_grid);
-        g->setData(Qt::UserRole, it.id);
-        g->setToolTip(it.sub);
-        if (it.id == keep)
-            m_grid->setCurrentItem(g);
-    }
-    m_carousel->setItems(items);
-    updateDetail();
-}
-
-void BloqueWindow::updateDetail()
-{
-    auto* inst = APPLICATION->instances()->getInstanceById(currentInstanceId());
-    m_detPanel->setVisible(inst != nullptr);
-    if (!inst)
-        return;
-    m_detIcon->setPixmap(APPLICATION->icons()->getIcon(inst->iconKey()).pixmap(96, 96));
-    m_detName->setText(QString("<h2>%1</h2>").arg(inst->name().toHtmlEscaped()));
-    m_detSub->setText(describe(inst));
-}
-
-// ------------------------------------------------------------------ Modrinth
-void BloqueWindow::modrinthSearch(const QString& type, const QString& query, int offset, const std::function<void(const QJsonArray&)>& cb)
-{
-    QUrl url("https://api.modrinth.com/v2/search");
-    QUrlQuery q;
-    q.addQueryItem("query", query);
-    QJsonArray facetInner;
-    facetInner.append("project_type:" + type);
-    QJsonArray facets;
-    facets.append(facetInner);
-    q.addQueryItem("facets", QString::fromUtf8(QJsonDocument(facets).toJson(QJsonDocument::Compact)));
-    q.addQueryItem("limit", "24");
-    q.addQueryItem("offset", QString::number(offset));
-    q.addQueryItem("index", query.isEmpty() ? "downloads" : "relevance");
-    url.setQuery(q);
-    Http::get().json(url, this, [cb](const QJsonDocument& d) { cb(d.object().value("hits").toArray()); });
-}
-
-void BloqueWindow::loadPopular()
-{
-    modrinthSearch("modpack", QString(), 0, [this](const QJsonArray& hits) {
-        clearLayout(m_popularRow);
-        if (hits.isEmpty()) {
-            m_popularRow->addWidget(new QLabel(tr("No pude cargar los modpacks (revisa tu internet)."), this));
-            return;
-        }
-        for (const auto& hv : hits) {
-            const QJsonObject h = hv.toObject();
-            const QString id = h.value("project_id").toString(), name = h.value("title").toString();
-            auto* c = projectCard(this, h, tr("Instalar"), [this, id, name]() { installModpack(id, name); });
-            c->setFixedWidth(250);
-            m_popularRow->addWidget(c);
-        }
-        m_popularRow->addStretch(1);
-    });
-}
-
-void BloqueWindow::installModpack(const QString& projectId, const QString& name)
-{
-    toast(tr("Preparando \"%1\"...").arg(name));
-    Http::get().json(QUrl("https://api.modrinth.com/v2/project/" + projectId + "/version"), this, [this, name](const QJsonDocument& d) {
-        const QJsonArray versions = d.array();
-        if (versions.isEmpty()) {
-            toast(tr("No pude obtener las versiones de \"%1\".").arg(name));
-            return;
-        }
-        QJsonObject file;
-        for (const auto& fv : versions.first().toObject().value("files").toArray()) {
-            const QJsonObject f = fv.toObject();
-            if (f.value("filename").toString().endsWith(".mrpack") || f.value("primary").toBool()) {
-                file = f;
-                break;
-            }
-        }
-        if (file.isEmpty()) {
-            toast(tr("No encontre el archivo del modpack."));
-            return;
-        }
-        const QString fname = file.value("filename").toString();
-        Http::get().bytes(QUrl(file.value("url").toString()), this, [this, fname, name](const QByteArray& b) {
-            if (b.isEmpty()) {
-                toast(tr("No pude descargar el modpack."));
-                return;
-            }
-            const QString path = QDir::temp().filePath("sagiri-" + fname);
-            QFile f(path);
-            if (!f.open(QIODevice::WriteOnly)) {
-                toast(tr("No pude guardar el modpack descargado."));
-                return;
-            }
-            f.write(b);
-            f.close();
-            // instalacion directa: se crea la instancia con el archivo del modpack, sin pasar por el buscador
-            if (!m_classic)
-                return;
-            QString instDir = APPLICATION->settings()->get("InstanceDir").toString();
-            if (QDir::isRelativePath(instDir))
-                instDir = QDir(APPLICATION->dataRoot()).absoluteFilePath(instDir);
-            auto* task = new InstanceImportTask(QUrl::fromLocalFile(path), true, this, QMap<QString, QString>());
-            task->setName(name);
-            task->setGroup(APPLICATION->settings()->get("LastUsedGroupForNewInstance").toString());
-            task->setIcon("default");
-            task->setTargetDir(instDir);
-            m_classic->instanceFromInstanceTask(task);
-        });
-    });
 }
 
 void BloqueWindow::fetchVersion(const QString& projectId, const QString& type, const QString& mc, const QString& loader, bool filtered,
@@ -1029,42 +665,6 @@ void BloqueWindow::installProject(const QString& projectId, const QString& type,
     });
 }
 
-void BloqueWindow::loadExplore(bool reset)
-{
-    if (reset) {
-        m_exOffset = 0;
-        m_exCount = 0;
-        clearLayout(m_exGrid);
-        m_exMore->hide();
-    }
-    const int token = ++m_exToken;
-    const QString type = m_exType;
-    modrinthSearch(type, m_exSearch->text().trimmed(), m_exOffset, [this, token, type](const QJsonArray& hits) {
-        if (token != m_exToken)
-            return;
-        if (hits.isEmpty() && m_exCount == 0) {
-            m_exGrid->addWidget(new QLabel(tr("No hay resultados (o no hay internet)."), m_exHost), 0, 0);
-            return;
-        }
-        for (const auto& hv : hits) {
-            const QJsonObject h = hv.toObject();
-            const QString id = h.value("project_id").toString(), name = h.value("title").toString();
-            const QString btn = type == "modpack" ? tr("Instalar") : tr("Instalar en la instancia");
-            auto* c = projectCard(m_exHost, h, btn, [this, id, name, type]() {
-                if (type == "modpack")
-                    installModpack(id, name);
-                else
-                    installProject(id, type, m_exInst->currentData().toString(), name);
-            });
-            m_exGrid->addWidget(c, m_exCount / 3, m_exCount % 3);
-            ++m_exCount;
-        }
-        m_exOffset += int(hits.size());
-        m_exMore->setVisible(hits.size() >= 24);
-    });
-}
-
-// -------------------------------------------------------------------- Videos
 void BloqueWindow::loadFeed(int which)
 {
     if (which < 0 || which > 2 || m_vidLoaded[which])
@@ -1117,152 +717,6 @@ void BloqueWindow::loadFeed(int which)
             }
         });
     }
-}
-
-// --------------------------------------------------------------------- Paginas
-QWidget* BloqueWindow::makeHome()
-{
-    auto* w = new QWidget();
-    auto* v = new QVBoxLayout(w);
-    v->setContentsMargins(0, 0, 0, 0);
-    v->setSpacing(12);
-    m_carousel = new BloqueCarousel(w);
-    v->addWidget(m_carousel, 3);
-    auto* head = new QHBoxLayout();
-    head->addWidget(new QLabel(tr("<h2>Modpacks populares</h2>")));
-    head->addStretch(1);
-    head->addWidget(action(w, tr("Crear instancia"), false, [this]() { createInstance(); }, "plus"));
-    head->addWidget(action(w, tr("Ver todo"), false, [this]() { go(2); }));
-    v->addLayout(head);
-    auto* row = new QWidget();
-    m_popularRow = new QHBoxLayout(row);
-    m_popularRow->setContentsMargins(0, 0, 0, 0);
-    m_popularRow->setSpacing(12);
-    m_popularRow->addWidget(new QLabel(tr("Cargando modpacks..."), row));
-    auto* s = wrapScroll(row);
-    s->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    s->setMinimumHeight(215);
-    v->addWidget(s, 2);
-    return w;
-}
-
-QWidget* BloqueWindow::makeInstances()
-{
-    auto* w = new QWidget();
-    auto* h = new QHBoxLayout(w);
-    h->setContentsMargins(0, 0, 0, 0);
-    auto* left = new QVBoxLayout();
-    left->addWidget(title(tr("Instancias"), tr("Elige una y usa el panel de la derecha. Doble clic para jugar.")));
-    auto* newBar = new QHBoxLayout();
-    newBar->addWidget(action(w, tr("Crear instancia"), true, [this]() { createInstance(); }, "plus"));
-    newBar->addWidget(action(w, tr("Buscar modpacks"), false, [this]() { go(2); }, "store"));
-    newBar->addStretch(1);
-    left->addLayout(newBar);
-    m_grid = new QListWidget(w);
-    m_grid->setViewMode(QListView::IconMode);
-    m_grid->setIconSize(QSize(72, 72));
-    m_grid->setGridSize(QSize(150, 128));
-    m_grid->setResizeMode(QListView::Adjust);
-    m_grid->setMovement(QListView::Static);
-    m_grid->setWordWrap(true);
-    left->addWidget(m_grid, 1);
-    h->addLayout(left, 1);
-
-    m_detPanel = new QFrame(w);
-    m_detPanel->setObjectName("panel");
-    m_detPanel->setFixedWidth(280);
-    auto* dv = new QVBoxLayout(m_detPanel);
-    dv->setSpacing(8);
-    m_detIcon = new QLabel(m_detPanel);
-    m_detIcon->setAlignment(Qt::AlignCenter);
-    m_detName = new QLabel(m_detPanel);
-    m_detName->setWordWrap(true);
-    m_detName->setAlignment(Qt::AlignCenter);
-    m_detSub = new QLabel(m_detPanel);
-    m_detSub->setAlignment(Qt::AlignCenter);
-    m_detSub->setStyleSheet("color:#9aa7c7;");
-    dv->addWidget(m_detIcon);
-    dv->addWidget(m_detName);
-    dv->addWidget(m_detSub);
-    dv->addWidget(action(m_detPanel, tr("Jugar"), true, [this]() { launch(currentInstanceId()); }, "play"));
-    dv->addWidget(action(m_detPanel, tr("Editar (mods, versiones, ajustes)"), false, [this]() { editInstance(currentInstanceId()); }, "edit"));
-    dv->addWidget(action(m_detPanel, tr("Cambiar icono"), false, [this]() { changeIcon(currentInstanceId()); }, "image"));
-    dv->addWidget(action(m_detPanel, tr("Abrir carpeta"), false, [this]() { openFolder(currentInstanceId()); }, "folder"));
-    auto* del = action(m_detPanel, tr("Eliminar instancia"), false, [this]() { deleteInstance(currentInstanceId()); }, "trash");
-    del->setProperty("danger", true);
-    dv->addWidget(del);
-    dv->addStretch(1);
-    dv->addWidget(action(m_detPanel, tr("Crear instancia"), false, [this]() { createInstance(); }, "plus"));
-    h->addWidget(m_detPanel);
-    m_detPanel->hide();
-
-    connect(m_grid, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* it) { launch(it->data(Qt::UserRole).toString()); });
-    connect(m_grid, &QListWidget::currentItemChanged, this, [this]() { updateDetail(); });
-    return w;
-}
-
-QWidget* BloqueWindow::makeExplore()
-{
-    auto* w = new QWidget();
-    auto* v = new QVBoxLayout(w);
-    v->setContentsMargins(0, 0, 0, 0);
-    v->setSpacing(12);
-    v->addWidget(title(tr("Explorar"), tr("Modpacks, mods, texturas y shaders de Modrinth. Elige una categoria y pulsa Instalar.")));
-    auto* bar = new QHBoxLayout();
-    auto* grp = new QButtonGroup(w);
-    grp->setExclusive(true);
-    const struct {
-        const char* name;
-        const char* type;
-    } cats[] = { { "Modpacks", "modpack" }, { "Mods", "mod" }, { "Texturas", "resourcepack" }, { "Shaders", "shader" } };
-    int i = 0;
-    for (const auto& c : cats) {
-        auto* b = new QPushButton(tr(c.name), w);
-        b->setCheckable(true);
-        b->setProperty("seg", true);
-        grp->addButton(b, i++);
-        bar->addWidget(b);
-        const QString type = QString::fromLatin1(c.type);
-        connect(b, &QPushButton::clicked, this, [this, type]() {
-            m_exType = type;
-            loadExplore(true);
-        });
-    }
-    grp->button(0)->setChecked(true);
-    bar->addStretch(1);
-    bar->addWidget(new QLabel(tr("Instalar en:"), w));
-    m_exInst = new QComboBox(w);
-    m_exInst->setMinimumWidth(220);
-    bar->addWidget(m_exInst);
-    v->addLayout(bar);
-
-    m_exSearch = new QLineEdit(w);
-    m_exSearch->setPlaceholderText(tr("Buscar en Modrinth..."));
-    m_exSearch->setMaximumWidth(520);
-    m_exSearch->addAction(Sagiri::icon("search", Qt::white, 18), QLineEdit::LeadingPosition);
-    v->addWidget(m_exSearch);
-    m_exTimer.setSingleShot(true);
-    m_exTimer.setInterval(420);
-    connect(m_exSearch, &QLineEdit::textChanged, this, [this]() { m_exTimer.start(); });
-    connect(&m_exTimer, &QTimer::timeout, this, [this]() { loadExplore(true); });
-
-    m_exHost = new QWidget();
-    auto* hv = new QVBoxLayout(m_exHost);
-    hv->setContentsMargins(0, 0, 0, 0);
-    auto* gw = new QWidget(m_exHost);
-    m_exGrid = new QGridLayout(gw);
-    m_exGrid->setContentsMargins(0, 0, 0, 0);
-    m_exGrid->setSpacing(12);
-    for (int c = 0; c < 3; ++c)
-        m_exGrid->setColumnStretch(c, 1);
-    hv->addWidget(gw);
-    m_exMore = action(m_exHost, tr("Cargar mas"), false, [this]() { loadExplore(false); });
-    m_exMore->hide();
-    hv->addWidget(m_exMore);
-    hv->addStretch(1);
-    v->addWidget(wrapScroll(m_exHost), 1);
-    QTimer::singleShot(0, this, [this]() { loadExplore(true); });
-    return w;
 }
 
 QWidget* BloqueWindow::makeVideos()
@@ -1334,7 +788,7 @@ QWidget* BloqueWindow::makeAccount()
     m_accName = new QLabel(head);
     col->addWidget(m_accName);
     auto* btns = new QHBoxLayout();
-    btns->addWidget(action(head, tr("Editar skins y capas"), true, [this]() { go(3); }, "shirt"));
+    btns->addWidget(action(head, tr("Editar skins y capas"), true, [this]() { go(PageSkins); }, "shirt"));
     btns->addWidget(action(head, tr("Foto de perfil: elegir imagen"), false, [this]() {
         const QString f = QFileDialog::getOpenFileName(this, tr("Elegir foto de perfil"), QString(), tr("Imagenes (*.png *.jpg *.jpeg *.bmp *.webp)"));
         if (f.isEmpty())
@@ -1390,8 +844,15 @@ QWidget* BloqueWindow::makeSettings()
     auto* w = new QWidget();
     auto* v = new QVBoxLayout(w);
     v->setContentsMargins(0, 0, 0, 0);
-    v->addWidget(title(tr("Ajustes"), tr("Todo se cambia aqui mismo, sin ventanas aparte.")));
-    auto* tabs = new QTabWidget(w);
+    v->addWidget(title(tr("Configuracion"), tr("Todo se cambia aqui mismo, sin ventanas aparte.")));
+    auto* nav = new QListWidget(w);
+    nav->setFixedWidth(210);
+    nav->setIconSize(QSize(18, 18));
+    auto* stack = new QStackedWidget(w);
+    auto addSection = [nav, stack](QWidget* page, const QString& name, const char* iconName) {
+        new QListWidgetItem(Sagiri::icon(iconName, Qt::white, 18), name, nav);
+        stack->addWidget(wrapScroll(page));
+    };
     auto& cfg = Sagiri::Config::get();
 
     // ---- Apariencia
@@ -1404,7 +865,7 @@ QWidget* BloqueWindow::makeSettings()
     const struct {
         const char* id;
         const char* name;
-    } themes[] = { { "modern", "Moderno" }, { "glass", "iOS 26 Cristal" }, { "steam", "Steam" }, { "minecraft", "Minecraft" }, { "custom", "Personalizado" } };
+    } themes[] = { { "modern", "Moderno" }, { "modrinth", "Modrinth" }, { "glass", "iOS 26 Cristal" }, { "steam", "Steam" }, { "minecraft", "Minecraft" }, { "custom", "Personalizado" } };
     for (const auto& t : themes)
         themeBox->addItem(tr(t.name), QString::fromLatin1(t.id));
     themeBox->setCurrentIndex(qMax(0, themeBox->findData(cfg.themeId())));
@@ -1464,7 +925,7 @@ QWidget* BloqueWindow::makeSettings()
     av->addWidget(label(tr("Transparencia de paneles (con fondo o cristal)")), r, 0);
     av->addWidget(alpha, r++, 1);
     av->setColumnStretch(1, 1);
-    tabs->addTab(ap, Sagiri::icon("palette", Qt::white, 18), tr("Apariencia"));
+    addSection(ap, tr("Apariencia"), "palette");
 
     // ---- Sonido
     auto* so = new QWidget();
@@ -1482,7 +943,7 @@ QWidget* BloqueWindow::makeSettings()
     sl->addWidget(vol, 1, 1);
     sl->addWidget(action(so, tr("Probar sonido"), false, []() { Sagiri::playSound("done"); }, "volume"), 2, 0);
     sl->setColumnStretch(1, 1);
-    tabs->addTab(so, Sagiri::icon("volume", Qt::white, 18), tr("Sonido"));
+    addSection(so, tr("Sonido"), "volume");
 
     // ---- Java y memoria
     auto* ja = new QWidget();
@@ -1523,7 +984,7 @@ QWidget* BloqueWindow::makeSettings()
     jl->addWidget(console, 4, 0, 1, 2);
     jl->addWidget(closeAfter, 5, 0, 1, 2);
     jl->setColumnStretch(1, 1);
-    tabs->addTab(ja, Sagiri::icon("gear", Qt::white, 18), tr("Java y juego"));
+    addSection(ja, tr("Java y juego"), "gear");
 
     // ---- Acerca de
     auto* ab = new QWidget();
@@ -1531,8 +992,849 @@ QWidget* BloqueWindow::makeSettings()
     abl->setAlignment(Qt::AlignTop);
     abl->addWidget(new QLabel(tr("<h3>SagiriPrism</h3><p>Hecho sobre Prism Launcher (GPL-3.0). Uso personal.</p>")));
     abl->addWidget(action(ab, tr("Ajustes avanzados de Prism (ventana clasica)"), false, [this]() { QMetaObject::invokeMethod(m_classic, "on_actionSettings_triggered"); }));
-    tabs->addTab(ab, tr("Acerca de"));
+    addSection(ab, tr("Acerca de"), "news");
 
-    v->addWidget(tabs, 1);
+    auto* bodyRow = new QHBoxLayout();
+    bodyRow->setSpacing(16);
+    bodyRow->addWidget(nav);
+    bodyRow->addWidget(stack, 1);
+    v->addLayout(bodyRow, 1);
+    connect(nav, &QListWidget::currentRowChanged, stack, &QStackedWidget::setCurrentIndex);
+    nav->setCurrentRow(0);
     return w;
 }
+
+// ============================================================ BloqueWindow (estilo Modrinth)
+BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
+{
+    setAttribute(Qt::WA_DeleteOnClose);
+    setWindowTitle("SagiriPrism");
+    setWindowIcon(Sagiri::appIcon());
+    qApp->setWindowIcon(Sagiri::appIcon());
+    resize(1320, 820);
+
+    auto* root = new Backdrop(this);
+    root->setObjectName("root");
+    setCentralWidget(root);
+    auto* rv = new QVBoxLayout(root);
+    rv->setContentsMargins(0, 0, 0, 0);
+    rv->setSpacing(0);
+
+    // ---- barra superior: logo, atras/adelante, ruta de la pagina y estado
+    auto* top = new QWidget(root);
+    top->setObjectName("topbar");
+    top->setAttribute(Qt::WA_StyledBackground, true);
+    top->setFixedHeight(48);
+    auto* th = new QHBoxLayout(top);
+    th->setContentsMargins(14, 0, 14, 0);
+    th->setSpacing(10);
+    auto* logoIcon = new QLabel(top);
+    logoIcon->setPixmap(Sagiri::appIcon().pixmap(26, 26));
+    m_logo = new QLabel("SagiriPrism", top);
+    m_logo->setStyleSheet("font-size:18px;font-weight:800;padding:0;");
+    th->addWidget(logoIcon);
+    th->addWidget(m_logo);
+    th->addSpacing(8);
+    m_backBtn = new QPushButton(top);
+    m_backBtn->setIcon(Sagiri::icon("chevl", Qt::white, 18));
+    m_backBtn->setFixedSize(32, 32);
+    m_backBtn->setStyleSheet("padding:0;border-radius:16px;");
+    m_backBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_backBtn, &QPushButton::clicked, this, [this]() { goBack(); });
+    m_fwdBtn = new QPushButton(top);
+    m_fwdBtn->setIcon(Sagiri::icon("chevr", Qt::white, 18));
+    m_fwdBtn->setFixedSize(32, 32);
+    m_fwdBtn->setStyleSheet("padding:0;border-radius:16px;");
+    m_fwdBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_fwdBtn, &QPushButton::clicked, this, [this]() { goForward(); });
+    th->addWidget(m_backBtn);
+    th->addWidget(m_fwdBtn);
+    m_crumbIcon = new QLabel(top);
+    m_crumbText = new QLabel(top);
+    m_crumbText->setStyleSheet("font-weight:700;");
+    th->addWidget(m_crumbIcon);
+    th->addWidget(m_crumbText);
+    th->addStretch(1);
+    m_status = new QLabel(top);
+    m_status->setStyleSheet("background:rgba(255,255,255,0.07);border-radius:14px;padding:6px 14px;");
+    th->addWidget(m_status);
+    rv->addWidget(top);
+
+    auto* body = new QHBoxLayout();
+    body->setSpacing(0);
+    rv->addLayout(body, 1);
+
+    // ---- barra lateral de iconos
+    auto* rail = new QWidget(root);
+    rail->setObjectName("side");
+    rail->setAttribute(Qt::WA_StyledBackground, true);
+    rail->setFixedWidth(68);
+    auto* rl = new QVBoxLayout(rail);
+    rl->setContentsMargins(14, 12, 14, 12);
+    rl->setSpacing(8);
+    m_rail = new QButtonGroup(this);
+    m_rail->setExclusive(false);
+    auto railBtn = [this, rail](const char* iconName, const QString& tip, int id) {
+        auto* b = new QPushButton(rail);
+        b->setProperty("rail", true);
+        b->setCheckable(true);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setToolTip(tip);
+        b->setIcon(Sagiri::icon(iconName, Qt::white, 22));
+        b->setIconSize(QSize(22, 22));
+        m_rail->addButton(b, id);
+        connect(b, &QPushButton::clicked, this, [this, id]() { go(id); });
+        return b;
+    };
+    rl->addWidget(railBtn("play", tr("Inicio"), PageLibrary));
+    rl->addWidget(railBtn("store", tr("Descubrir contenido"), PageDiscover));
+    rl->addWidget(railBtn("shirt", tr("Skins"), PageSkins));
+    rl->addWidget(railBtn("video", tr("Videos y noticias"), PageVideos));
+    auto* sep = new QFrame(rail);
+    sep->setFrameShape(QFrame::HLine);
+    sep->setStyleSheet("color:rgba(255,255,255,0.12);");
+    rl->addWidget(sep);
+    m_railInst = new QVBoxLayout();
+    m_railInst->setSpacing(8);
+    rl->addLayout(m_railInst);
+    auto* plus = new QPushButton(rail);
+    plus->setProperty("rail", true);
+    plus->setCursor(Qt::PointingHandCursor);
+    plus->setToolTip(tr("Crear instancia"));
+    plus->setIcon(Sagiri::icon("plus", Qt::white, 22));
+    plus->setIconSize(QSize(22, 22));
+    connect(plus, &QPushButton::clicked, this, [this]() { createInstance(); });
+    rl->addWidget(plus);
+    rl->addStretch(1);
+    rl->addWidget(railBtn("gear", tr("Configuracion"), PageSettings));
+    m_avatarBtn = new QPushButton(rail);
+    m_avatarBtn->setProperty("rail", true);
+    m_avatarBtn->setCursor(Qt::PointingHandCursor);
+    m_avatarBtn->setIconSize(QSize(34, 34));
+    connect(m_avatarBtn, &QPushButton::clicked, this, [this]() { showProfileMenu(); });
+    rl->addWidget(m_avatarBtn);
+    body->addWidget(rail);
+
+    // ---- paginas
+    auto* host = new QWidget(root);
+    auto* hv = new QVBoxLayout(host);
+    hv->setContentsMargins(26, 20, 26, 20);
+    m_pages = new QStackedWidget(host);
+    hv->addWidget(m_pages);
+    body->addWidget(host, 1);
+    m_pages->addWidget(makeLibrary());   // 0
+    m_pages->addWidget(makeDiscover());  // 1
+    m_skins = new SkinsPage();
+    m_pages->addWidget(m_skins);         // 2
+    m_pages->addWidget(makeVideos());    // 3
+    m_pages->addWidget(makeAccount());   // 4
+    m_pages->addWidget(makeSettings());  // 5
+    m_instPage = new InstancePage();
+    m_pages->addWidget(m_instPage);      // 6
+
+    connect(m_instPage, &InstancePage::backRequested, this, [this]() { go(PageLibrary); });
+    connect(m_instPage, &InstancePage::playRequested, this, [this](const QString& id) { launch(id); });
+    connect(m_instPage, &InstancePage::exploreRequested, this, [this](const QString& id) {
+        m_dInstId = id;
+        if (auto* inst = APPLICATION->instances()->getInstanceById(id)) {
+            m_dTargetLabel->setText(tr("Anadiendo contenido a: <b>%1</b>").arg(inst->name().toHtmlEscaped()));
+            m_dTargetRow->show();
+        }
+        go(PageDiscover);
+        loadDiscover(true);
+    });
+    connect(m_instPage, &InstancePage::advancedRequested, this, [this](const QString& id) {
+        if (auto* inst = APPLICATION->instances()->getInstanceById(id))
+            APPLICATION->showInstanceWindow(inst);
+    });
+    connect(m_instPage, &InstancePage::iconRequested, this, [this](const QString& id) { changeIcon(id); });
+    connect(m_instPage, &InstancePage::deleteRequested, this, [this](const QString& id) { deleteInstance(id); });
+    connect(m_instPage, &InstancePage::toast, this, [this](const QString& t) { toast(t); });
+    connect(m_skins, &SkinsPage::toast, this, [this](const QString& t) { toast(t); });
+    connect(APPLICATION->instances(), &InstanceList::instancesChanged, this, [this]() { refresh(); });
+    connect(APPLICATION->accounts(), &AccountList::defaultAccountChanged, this, [this]() { updateAccount(); });
+    connect(APPLICATION->accounts(), &AccountList::listChanged, this, [this]() { updateAccount(); });
+    connect(&Sagiri::Config::get(), &Sagiri::Config::changed, this, [this]() { applyTheme(); });
+
+    m_statusTimer.setInterval(2000);
+    connect(&m_statusTimer, &QTimer::timeout, this, [this]() { updateStatus(); });
+    m_statusTimer.start();
+    m_resizeTimer.setSingleShot(true);
+    m_resizeTimer.setInterval(150);
+    connect(&m_resizeTimer, &QTimer::timeout, this, [this]() {
+        if (m_pages->currentIndex() == PageLibrary)
+            rebuildLibrary();
+    });
+    qApp->installEventFilter(this);
+
+    m_hist.append(QPair<int, QString>(PageLibrary, QString()));
+    m_histPos = 0;
+    applyTheme();
+    refresh();
+    updateAccount();
+    go(PageLibrary, false);
+}
+
+void BloqueWindow::resizeEvent(QResizeEvent* e)
+{
+    QMainWindow::resizeEvent(e);
+    m_resizeTimer.start();
+}
+
+// ------------------------------------------------------------- navegacion
+void BloqueWindow::go(int page, bool record)
+{
+    if (page < 0 || page >= m_pages->count())
+        return;
+    if (record) {
+        const QPair<int, QString> entry(page, page == PageInstance ? m_curInst : QString());
+        if (m_histPos < 0 || m_hist.value(m_histPos) != entry) {
+            m_hist = m_hist.mid(0, m_histPos + 1);
+            m_hist.append(entry);
+            m_histPos = int(m_hist.size()) - 1;
+        }
+    }
+    const bool changed = page != m_pages->currentIndex();
+    m_pages->setCurrentIndex(page);
+    for (auto* b : m_rail->buttons())
+        b->setChecked(m_rail->id(b) == page);
+    updateCrumb();
+    updateNavButtons();
+    if (changed) {
+        if (auto* w = m_pages->currentWidget()) {
+            auto* eff = new QGraphicsOpacityEffect(w);
+            w->setGraphicsEffect(eff);
+            auto* a = new QPropertyAnimation(eff, "opacity", w);
+            a->setDuration(220);
+            a->setStartValue(0.0);
+            a->setEndValue(1.0);
+            connect(a, &QPropertyAnimation::finished, w, [w]() { w->setGraphicsEffect(nullptr); });
+            a->start(QAbstractAnimation::DeleteWhenStopped);
+        }
+    }
+    if (page == PageSkins)
+        m_skins->reload();
+    if (page == PageVideos)
+        loadFeed(m_vidTabs->checkedId() < 0 ? 0 : m_vidTabs->checkedId());
+    if (page == PageLibrary)
+        rebuildLibrary();
+}
+
+void BloqueWindow::restoreEntry(const QPair<int, QString>& e)
+{
+    if (e.first == PageInstance && !e.second.isEmpty()) {
+        m_curInst = e.second;
+        m_instPage->setInstance(e.second);
+    }
+    go(e.first, false);
+}
+
+void BloqueWindow::goBack()
+{
+    if (m_histPos <= 0)
+        return;
+    --m_histPos;
+    restoreEntry(m_hist.at(m_histPos));
+}
+
+void BloqueWindow::goForward()
+{
+    if (m_histPos + 1 >= m_hist.size())
+        return;
+    ++m_histPos;
+    restoreEntry(m_hist.at(m_histPos));
+}
+
+void BloqueWindow::updateNavButtons()
+{
+    m_backBtn->setEnabled(m_histPos > 0);
+    m_fwdBtn->setEnabled(m_histPos + 1 < m_hist.size());
+}
+
+void BloqueWindow::updateCrumb()
+{
+    static const char* names[7] = { "Inicio", "Descubrir contenido", "Selector de skin", "Videos y noticias", "Cuenta", "Configuracion", "" };
+    static const char* icons[7] = { "play", "store", "shirt", "video", "user", "gear", "box" };
+    const int p = m_pages->currentIndex();
+    QString text = QString::fromLatin1(names[qBound(0, p, 6)]);
+    if (p == PageInstance) {
+        if (auto* inst = APPLICATION->instances()->getInstanceById(m_curInst))
+            text = inst->name();
+    }
+    m_crumbText->setText(p == PageInstance ? text : tr(names[qBound(0, p, 6)]));
+    m_crumbIcon->setPixmap(Sagiri::icon(icons[qBound(0, p, 6)], Qt::white, 18).pixmap(18, 18));
+}
+
+void BloqueWindow::updateStatus()
+{
+    QString running;
+    auto* list = APPLICATION->instances();
+    for (int i = 0; i < list->count(); ++i) {
+        if (list->at(i)->isRunning()) {
+            running = list->at(i)->name();
+            break;
+        }
+    }
+    m_status->setText(running.isEmpty() ? tr("No hay instancias en ejecucion") : tr("Jugando: %1").arg(running));
+    m_status->setStyleSheet(running.isEmpty() ? "background:rgba(255,255,255,0.07);border-radius:14px;padding:6px 14px;"
+                                              : "background:rgba(27,217,106,0.22);border:1px solid rgba(27,217,106,0.7);border-radius:14px;padding:6px 14px;");
+}
+
+void BloqueWindow::refresh()
+{
+    rebuildLibrary();
+    rebuildRail();
+    updateStatus();
+    updateCrumb();
+}
+
+void BloqueWindow::openInstance(const QString& id)
+{
+    if (!APPLICATION->instances()->getInstanceById(id))
+        return;
+    m_curInst = id;
+    m_instPage->setInstance(id);
+    go(PageInstance);
+}
+
+QString BloqueWindow::pickInstance()
+{
+    const QList<InstInfo> all = collectInstances();
+    if (all.isEmpty()) {
+        toast(tr("No hay instancias: crea una primero."));
+        return QString();
+    }
+    QMenu menu(this);
+    for (const auto& x : all) {
+        QAction* a = menu.addAction(x.icon, x.name);
+        a->setData(x.id);
+    }
+    QAction* chosen = menu.exec(QCursor::pos());
+    return chosen ? chosen->data().toString() : QString();
+}
+
+void BloqueWindow::updateAccount()
+{
+    auto acc = APPLICATION->accounts()->defaultAccount();
+    const QString name = acc ? acc->profileName() : tr("Sin cuenta");
+    if (m_avatarBtn) {
+        m_avatarBtn->setIcon(QIcon(avatar(34)));
+        m_avatarBtn->setToolTip(name);
+    }
+    if (m_accAvatar) {
+        m_accAvatar->setPixmap(avatar(72));
+        m_accName->setText(QString("<h2>%1</h2>").arg(name.toHtmlEscaped()));
+    }
+    if (m_accounts) {
+        m_accounts->clear();
+        auto* list = APPLICATION->accounts();
+        for (int i = 0; i < list->count(); ++i) {
+            auto a = list->at(i);
+            const bool def = (a.get() == acc.get());
+            auto* it = new QListWidgetItem(QIcon(a->getFace(40, 40)), a->profileName() + (def ? tr("  (predeterminada)") : QString()), m_accounts);
+            it->setData(Qt::UserRole, i);
+        }
+    }
+}
+
+void BloqueWindow::showProfileMenu()
+{
+    QMenu menu(this);
+    QAction* view = menu.addAction(Sagiri::icon("user", Qt::white, 18), tr("Ver perfil"));
+    QAction* add = menu.addAction(Sagiri::icon("plus", Qt::white, 18), tr("Anadir cuenta de Microsoft"));
+    QMenu* sw = menu.addMenu(Sagiri::icon("check", Qt::white, 18), tr("Cambiar de cuenta"));
+    auto* accs = APPLICATION->accounts();
+    for (int i = 0; i < accs->count(); ++i) {
+        QAction* a = sw->addAction(QIcon(accs->at(i)->getFace(28, 28)), accs->at(i)->profileName());
+        a->setData(i);
+    }
+    menu.addSeparator();
+    QAction* out = menu.addAction(Sagiri::icon("trash", Qt::white, 18), tr("Quitar esta cuenta"));
+    const QPoint where = m_avatarBtn->mapToGlobal(QPoint(m_avatarBtn->width() + 6, m_avatarBtn->height() - menu.sizeHint().height()));
+    QAction* chosen = menu.exec(where);
+    if (!chosen)
+        return;
+    if (chosen == view) {
+        go(PageAccount);
+    } else if (chosen == add) {
+        auto account = MSALoginDialog::newAccount(this);
+        if (account) {
+            accs->addAccount(account);
+            if (accs->count() == 1)
+                accs->setDefaultAccount(account);
+        }
+    } else if (chosen == out) {
+        auto def = accs->defaultAccount();
+        if (!def)
+            return;
+        for (int i = 0; i < accs->count(); ++i) {
+            if (accs->at(i).get() == def.get()) {
+                if (QMessageBox::question(this, tr("Quitar cuenta"), tr("Quitar la cuenta \"%1\" de SagiriPrism?").arg(def->profileName())) == QMessageBox::Yes)
+                    accs->removeAccount(accs->index(i));
+                break;
+            }
+        }
+    } else if (sw->actions().contains(chosen)) {
+        accs->setDefaultAccount(accs->at(chosen->data().toInt()));
+    }
+}
+
+void BloqueWindow::rebuildRail()
+{
+    clearLayout(m_railInst);
+    QList<InstInfo> items = collectInstances();
+    std::sort(items.begin(), items.end(), [](const InstInfo& a, const InstInfo& b) { return a.last > b.last; });
+    int n = 0;
+    for (const auto& x : items) {
+        if (n++ >= 5)
+            break;
+        auto* b = new QPushButton();
+        b->setProperty("rail", true);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setToolTip(x.name);
+        b->setIcon(QIcon(Sagiri::roundedPixmap(x.icon.pixmap(32, 32), 32, 32, 8)));
+        b->setIconSize(QSize(32, 32));
+        const QString id = x.id;
+        connect(b, &QPushButton::clicked, this, [this, id]() { openInstance(id); });
+        m_railInst->addWidget(b, 0, Qt::AlignHCenter);
+    }
+}
+
+// ---------------------------------------------------------------- Biblioteca
+QWidget* BloqueWindow::makeLibrary()
+{
+    auto* w = new QWidget();
+    auto* v = new QVBoxLayout(w);
+    v->setContentsMargins(0, 0, 0, 0);
+    v->setSpacing(12);
+    v->addWidget(new QLabel(tr("<h1>Biblioteca</h1>")));
+    auto* bar = new QHBoxLayout();
+    m_libSearch = new QLineEdit(w);
+    m_libSearch->setPlaceholderText(tr("Buscar"));
+    m_libSearch->addAction(Sagiri::icon("search", Qt::white, 18), QLineEdit::LeadingPosition);
+    bar->addWidget(m_libSearch, 1);
+    bar->addWidget(action(w, tr("Importar"), false, [this]() {
+        const QString f = QFileDialog::getOpenFileName(this, tr("Importar modpack"), QString(), tr("Modpacks (*.mrpack *.zip)"));
+        if (!f.isEmpty())
+            importModpack(f, QFileInfo(f).completeBaseName());
+    }, "download"));
+    bar->addWidget(action(w, tr("Crear instancia"), true, [this]() { createInstance(); }, "plus"));
+    v->addLayout(bar);
+    auto* opts = new QHBoxLayout();
+    m_libSort = new QComboBox(w);
+    m_libSort->addItem(tr("Ultima vez jugado"));
+    m_libSort->addItem(tr("Nombre (A-Z)"));
+    m_libSort->addItem(tr("Tiempo jugado"));
+    m_libGroup = new QComboBox(w);
+    m_libGroup->addItem(tr("Sin grupo"));
+    m_libGroup->addItem(tr("Por cargador"));
+    m_libGroup->addItem(tr("Por version"));
+    opts->addWidget(m_libSort);
+    opts->addWidget(m_libGroup);
+    opts->addStretch(1);
+    v->addLayout(opts);
+    m_libHost = new QWidget();
+    m_libLayout = new QVBoxLayout(m_libHost);
+    m_libLayout->setContentsMargins(0, 0, 0, 0);
+    m_libLayout->setSpacing(14);
+    v->addWidget(wrapScroll(m_libHost), 1);
+    connect(m_libSearch, &QLineEdit::textChanged, this, [this]() { rebuildLibrary(); });
+    connect(m_libSort, &QComboBox::activated, this, [this]() { rebuildLibrary(); });
+    connect(m_libGroup, &QComboBox::activated, this, [this]() { rebuildLibrary(); });
+    return w;
+}
+
+void BloqueWindow::rebuildLibrary()
+{
+    if (!m_libLayout)
+        return;
+    clearLayout(m_libLayout);
+    const QList<InstInfo> all = collectInstances();
+    const QString filter = m_libSearch->text().trimmed();
+    QList<InstInfo> items;
+    for (const auto& x : all) {
+        if (filter.isEmpty() || x.name.contains(filter, Qt::CaseInsensitive))
+            items << x;
+    }
+    const int sortMode = m_libSort->currentIndex();
+    std::sort(items.begin(), items.end(), [sortMode](const InstInfo& a, const InstInfo& b) {
+        if (sortMode == 1)
+            return a.name.toLower() < b.name.toLower();
+        if (sortMode == 2)
+            return a.played > b.played;
+        return a.last > b.last;
+    });
+    if (items.isEmpty()) {
+        auto* empty = new QLabel(filter.isEmpty() ? tr("Todavia no tienes instancias. Crea una con el boton verde o instala un modpack desde Descubrir.") : tr("Ninguna instancia coincide con la busqueda."));
+        empty->setStyleSheet("color:#9aa7c7;");
+        m_libLayout->addWidget(empty);
+        m_libLayout->addStretch(1);
+        return;
+    }
+    const int groupMode = m_libGroup->currentIndex();
+    QStringList keys;
+    QHash<QString, QList<InstInfo>> groups;
+    for (const auto& x : items) {
+        QString k;
+        if (groupMode == 1)
+            k = x.loader.isEmpty() ? tr("Vanilla") : x.loader;
+        else if (groupMode == 2)
+            k = x.mc.isEmpty() ? tr("Otras") : x.mc;
+        if (!groups.contains(k))
+            keys << k;
+        groups[k].append(x);
+    }
+    const int cols = qMax(1, (qMax(m_libHost->width(), 900) - 8) / 176);
+    for (const QString& k : keys) {
+        if (!k.isEmpty())
+            m_libLayout->addWidget(new QLabel(QString("<h3>%1</h3>").arg(k.toHtmlEscaped())));
+        auto* gw = new QWidget();
+        auto* g = new QGridLayout(gw);
+        g->setContentsMargins(0, 0, 0, 0);
+        g->setSpacing(12);
+        g->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        int n = 0;
+        for (const auto& x : groups.value(k)) {
+            auto* c = new Sagiri::LinkCard(gw);
+            c->setObjectName("card");
+            c->setFixedSize(164, 204);
+            auto* cv = new QVBoxLayout(c);
+            cv->setContentsMargins(10, 10, 10, 10);
+            cv->setSpacing(4);
+            auto* img = new QLabel(c);
+            img->setFixedSize(144, 144);
+            img->setPixmap(Sagiri::roundedPixmap(x.icon.pixmap(144, 144), 144, 144, 18));
+            cv->addWidget(img);
+            const QFontMetrics fm(c->font());
+            auto* nm = new QLabel(QString("<b>%1</b>").arg(fm.elidedText(x.name, Qt::ElideRight, 140).toHtmlEscaped()), c);
+            cv->addWidget(nm);
+            auto* sub = new QLabel((x.loader + " " + x.mc).trimmed(), c);
+            sub->setStyleSheet("color:#9aa7c7;");
+            cv->addWidget(sub);
+            const QString id = x.id;
+            connect(c, &Sagiri::LinkCard::clicked, this, [this, id]() { openInstance(id); });
+            c->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(c, &QWidget::customContextMenuRequested, this, [this, id, c](const QPoint& pos) {
+                QMenu menu(this);
+                QAction* play = menu.addAction(Sagiri::icon("play", Qt::white, 18), tr("Jugar"));
+                QAction* open = menu.addAction(Sagiri::icon("box", Qt::white, 18), tr("Abrir instancia"));
+                QAction* folder = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Abrir carpeta"));
+                QAction* icon = menu.addAction(Sagiri::icon("image", Qt::white, 18), tr("Cambiar icono"));
+                QAction* del = menu.addAction(Sagiri::icon("trash", Qt::white, 18), tr("Eliminar"));
+                QAction* chosen = menu.exec(c->mapToGlobal(pos));
+                if (chosen == play)
+                    launch(id);
+                else if (chosen == open)
+                    openInstance(id);
+                else if (chosen == folder)
+                    openFolder(id);
+                else if (chosen == icon)
+                    changeIcon(id);
+                else if (chosen == del)
+                    deleteInstance(id);
+            });
+            g->addWidget(c, n / cols, n % cols);
+            ++n;
+        }
+        m_libLayout->addWidget(gw);
+    }
+    m_libLayout->addStretch(1);
+}
+
+// ------------------------------------------------------------------ Descubrir
+QWidget* BloqueWindow::makeDiscover()
+{
+    auto* w = new QWidget();
+    auto* h = new QHBoxLayout(w);
+    h->setContentsMargins(0, 0, 0, 0);
+    h->setSpacing(16);
+    auto* main = new QVBoxLayout();
+    main->setSpacing(10);
+
+    auto* tabs = new QHBoxLayout();
+    auto* grp = new QButtonGroup(w);
+    grp->setExclusive(true);
+    const struct {
+        const char* name;
+        const char* type;
+    } cats[] = { { "Modpacks", "modpack" }, { "Mods", "mod" }, { "Paquetes de Recursos", "resourcepack" }, { "Shaders", "shader" } };
+    int i = 0;
+    for (const auto& c : cats) {
+        auto* b = new QPushButton(tr(c.name), w);
+        b->setCheckable(true);
+        b->setProperty("seg", true);
+        grp->addButton(b, i++);
+        tabs->addWidget(b);
+        const QString type = QString::fromLatin1(c.type);
+        connect(b, &QPushButton::clicked, this, [this, type]() {
+            m_dType = type;
+            rebuildCategories();
+            loadDiscover(true);
+        });
+    }
+    grp->button(0)->setChecked(true);
+    tabs->addStretch(1);
+    main->addLayout(tabs);
+
+    m_dTargetRow = new QWidget(w);
+    auto* tr2 = new QHBoxLayout(m_dTargetRow);
+    tr2->setContentsMargins(0, 0, 0, 0);
+    m_dTargetLabel = new QLabel(m_dTargetRow);
+    tr2->addWidget(m_dTargetLabel);
+    tr2->addWidget(action(m_dTargetRow, tr("Quitar"), false, [this]() {
+        m_dInstId.clear();
+        m_dTargetRow->hide();
+        loadDiscover(true);
+    }));
+    tr2->addStretch(1);
+    m_dTargetRow->hide();
+    main->addWidget(m_dTargetRow);
+
+    m_dSearch = new QLineEdit(w);
+    m_dSearch->setPlaceholderText(tr("Buscar en Modrinth..."));
+    m_dSearch->addAction(Sagiri::icon("search", Qt::white, 18), QLineEdit::LeadingPosition);
+    main->addWidget(m_dSearch);
+
+    auto* opts = new QHBoxLayout();
+    opts->addWidget(new QLabel(tr("Ordenar por:"), w));
+    m_dSort = new QComboBox(w);
+    m_dSort->addItem(tr("Relevancia"));
+    m_dSort->addItem(tr("Descargas"));
+    m_dSort->addItem(tr("Seguidores"));
+    m_dSort->addItem(tr("Actualizados"));
+    m_dSort->addItem(tr("Nuevos"));
+    opts->addWidget(m_dSort);
+    opts->addWidget(new QLabel(tr("Ver:"), w));
+    m_dLimit = new QComboBox(w);
+    m_dLimit->addItem("10", 10);
+    m_dLimit->addItem("20", 20);
+    m_dLimit->addItem("50", 50);
+    m_dLimit->setCurrentIndex(1);
+    opts->addWidget(m_dLimit);
+    opts->addStretch(1);
+    m_dPrev = action(w, QString(), false, [this]() {
+        if (m_dPage > 0) {
+            --m_dPage;
+            loadDiscover(false);
+        }
+    }, "chevl");
+    m_dPageLabel = new QLabel(w);
+    m_dNext = action(w, QString(), false, [this]() {
+        ++m_dPage;
+        loadDiscover(false);
+    }, "chevr");
+    opts->addWidget(m_dPrev);
+    opts->addWidget(m_dPageLabel);
+    opts->addWidget(m_dNext);
+    main->addLayout(opts);
+
+    auto* rowsHost = new QWidget();
+    m_dRows = new QVBoxLayout(rowsHost);
+    m_dRows->setContentsMargins(0, 0, 0, 0);
+    m_dRows->setSpacing(10);
+    main->addWidget(wrapScroll(rowsHost), 1);
+    h->addLayout(main, 1);
+
+    auto* fp = new QFrame(w);
+    fp->setObjectName("panel");
+    fp->setFixedWidth(250);
+    auto* fv = new QVBoxLayout(fp);
+    fv->addWidget(new QLabel(tr("<b>Version del juego</b>"), fp));
+    m_dVer = new QComboBox(fp);
+    m_dVer->addItem(tr("Cualquiera"), QString());
+    fv->addWidget(m_dVer);
+    fv->addWidget(new QLabel(tr("<b>Cargador</b>"), fp));
+    m_dLoader = new QComboBox(fp);
+    m_dLoader->addItem(tr("Cualquiera"), QString());
+    m_dLoader->addItem("Fabric", "fabric");
+    m_dLoader->addItem("Forge", "forge");
+    m_dLoader->addItem("NeoForge", "neoforge");
+    m_dLoader->addItem("Quilt", "quilt");
+    fv->addWidget(m_dLoader);
+    fv->addWidget(new QLabel(tr("<b>Categoria</b>"), fp));
+    auto* catHost = new QWidget(fp);
+    m_dCats = new QVBoxLayout(catHost);
+    m_dCats->setContentsMargins(0, 0, 0, 0);
+    fv->addWidget(catHost);
+    fv->addStretch(1);
+    h->addWidget(fp);
+
+    m_dTimer.setSingleShot(true);
+    m_dTimer.setInterval(400);
+    connect(&m_dTimer, &QTimer::timeout, this, [this]() { loadDiscover(true); });
+    connect(m_dSearch, &QLineEdit::textChanged, this, [this]() { m_dTimer.start(); });
+    connect(m_dSort, &QComboBox::activated, this, [this]() { loadDiscover(true); });
+    connect(m_dLimit, &QComboBox::activated, this, [this]() { loadDiscover(true); });
+    connect(m_dVer, &QComboBox::activated, this, [this]() { loadDiscover(true); });
+    connect(m_dLoader, &QComboBox::activated, this, [this]() { loadDiscover(true); });
+    rebuildCategories();
+
+    Http::get().json(QUrl("https://meta.prismlauncher.org/v1/net.minecraft/index.json"), this, [this](const QJsonDocument& d) {
+        int n = 0;
+        for (const auto& vv : d.object().value("versions").toArray()) {
+            const QJsonObject v = vv.toObject();
+            if (v.value("type").toString() != "release")
+                continue;
+            m_dVer->addItem(v.value("version").toString(), v.value("version").toString());
+            if (++n >= 70)
+                break;
+        }
+    });
+    QTimer::singleShot(0, this, [this]() { loadDiscover(true); });
+    return w;
+}
+
+void BloqueWindow::rebuildCategories()
+{
+    clearLayout(m_dCats);
+    m_dCatBoxes.clear();
+    const Cat* cats = kCatModpack;
+    int n = int(sizeof(kCatModpack) / sizeof(Cat));
+    if (m_dType == "mod") {
+        cats = kCatMod;
+        n = int(sizeof(kCatMod) / sizeof(Cat));
+    } else if (m_dType == "resourcepack") {
+        cats = kCatRes;
+        n = int(sizeof(kCatRes) / sizeof(Cat));
+    } else if (m_dType == "shader") {
+        cats = kCatShader;
+        n = int(sizeof(kCatShader) / sizeof(Cat));
+    }
+    for (int i = 0; i < n; ++i) {
+        auto* cb = new QCheckBox(tr(cats[i].label), m_dCats->parentWidget());
+        cb->setProperty("facet", QString::fromLatin1(cats[i].facet));
+        connect(cb, &QCheckBox::toggled, this, [this]() { m_dTimer.start(); });
+        m_dCats->addWidget(cb);
+        m_dCatBoxes.append(cb);
+    }
+    m_dLoader->setEnabled(m_dType == "mod" || m_dType == "modpack");
+}
+
+void BloqueWindow::loadDiscover(bool reset)
+{
+    if (reset)
+        m_dPage = 0;
+    const int token = ++m_dToken;
+    QJsonArray facets;
+    auto group = [&facets](const QString& f) {
+        QJsonArray g;
+        g.append(f);
+        facets.append(g);
+    };
+    group("project_type:" + m_dType);
+    const QString ver = m_dVer->currentData().toString();
+    if (!ver.isEmpty())
+        group("versions:" + ver);
+    const QString loader = m_dLoader->currentData().toString();
+    if (!loader.isEmpty() && (m_dType == "mod" || m_dType == "modpack"))
+        group("categories:" + loader);
+    for (auto* cb : m_dCatBoxes) {
+        if (cb->isChecked())
+            group("categories:" + cb->property("facet").toString());
+    }
+    static const char* kIndex[5] = { "relevance", "downloads", "follows", "updated", "newest" };
+    const int limit = m_dLimit->currentData().toInt();
+    QUrl url("https://api.modrinth.com/v2/search");
+    QUrlQuery q;
+    q.addQueryItem("query", m_dSearch->text().trimmed());
+    q.addQueryItem("facets", QString::fromUtf8(QJsonDocument(facets).toJson(QJsonDocument::Compact)));
+    q.addQueryItem("index", QString::fromLatin1(kIndex[qBound(0, m_dSort->currentIndex(), 4)]));
+    q.addQueryItem("limit", QString::number(limit));
+    q.addQueryItem("offset", QString::number(m_dPage * limit));
+    url.setQuery(q);
+    Http::get().json(url, this, [this, token, limit](const QJsonDocument& d) {
+        if (token != m_dToken)
+            return;
+        const QJsonObject obj = d.object();
+        const QJsonArray hits = obj.value("hits").toArray();
+        m_dTotal = obj.value("total_hits").toInt();
+        while (QLayoutItem* it = m_dRows->takeAt(0)) {
+            delete it->widget();
+            delete it;
+        }
+        QWidget* host = m_dRows->parentWidget();
+        if (hits.isEmpty())
+            m_dRows->addWidget(new QLabel(tr("No hay resultados (o no hay internet)."), host));
+        for (const auto& hv : hits) {
+            const QJsonObject h = hv.toObject();
+            const QString id = h.value("project_id").toString(), name = h.value("title").toString(), type = m_dType;
+            QString btn = tr("Instalar");
+            if (type != "modpack")
+                btn = m_dInstId.isEmpty() ? tr("Anadir a una instancia") : tr("Anadir a la instancia");
+            m_dRows->addWidget(discoverRow(host, h, btn, [this, id, name, type]() {
+                if (type == "modpack") {
+                    installModpack(id, name);
+                    return;
+                }
+                QString inst = m_dInstId;
+                if (inst.isEmpty())
+                    inst = pickInstance();
+                if (inst.isEmpty())
+                    return;
+                installProject(id, type, inst, name);
+            }));
+        }
+        m_dRows->addStretch(1);
+        const int pages = qMax(1, (m_dTotal + limit - 1) / limit);
+        m_dPageLabel->setText(tr("Pagina %1 de %2").arg(m_dPage + 1).arg(pages));
+        m_dPrev->setEnabled(m_dPage > 0);
+        m_dNext->setEnabled(m_dPage + 1 < pages);
+    });
+}
+
+// ------------------------------------------------------------------ Modpacks
+void BloqueWindow::importModpack(const QString& path, const QString& name)
+{
+    if (!m_classic)
+        return;
+    QString instDir = APPLICATION->settings()->get("InstanceDir").toString();
+    if (QDir::isRelativePath(instDir))
+        instDir = QDir(APPLICATION->dataRoot()).absoluteFilePath(instDir);
+    auto* task = new InstanceImportTask(QUrl::fromLocalFile(path), true, this, QMap<QString, QString>());
+    task->setName(name);
+    task->setGroup(APPLICATION->settings()->get("LastUsedGroupForNewInstance").toString());
+    task->setIcon("default");
+    task->setTargetDir(instDir);
+    m_classic->instanceFromInstanceTask(task);
+}
+
+void BloqueWindow::installModpack(const QString& projectId, const QString& name)
+{
+    toast(tr("Preparando \"%1\"...").arg(name));
+    Http::get().json(QUrl("https://api.modrinth.com/v2/project/" + projectId + "/version"), this, [this, name](const QJsonDocument& d) {
+        const QJsonArray versions = d.array();
+        if (versions.isEmpty()) {
+            toast(tr("No pude obtener las versiones de \"%1\".").arg(name));
+            return;
+        }
+        QJsonObject file;
+        for (const auto& fv : versions.first().toObject().value("files").toArray()) {
+            const QJsonObject f = fv.toObject();
+            if (f.value("filename").toString().endsWith(".mrpack") || f.value("primary").toBool()) {
+                file = f;
+                break;
+            }
+        }
+        if (file.isEmpty()) {
+            toast(tr("No encontre el archivo del modpack."));
+            return;
+        }
+        const QString fname = file.value("filename").toString();
+        Http::get().bytes(QUrl(file.value("url").toString()), this, [this, fname, name](const QByteArray& b) {
+            if (b.isEmpty()) {
+                toast(tr("No pude descargar el modpack."));
+                return;
+            }
+            const QString path = QDir::temp().filePath("sagiri-" + fname);
+            QFile f(path);
+            if (!f.open(QIODevice::WriteOnly)) {
+                toast(tr("No pude guardar el modpack descargado."));
+                return;
+            }
+            f.write(b);
+            f.close();
+            importModpack(path, name);
+        });
+    });
+}
+

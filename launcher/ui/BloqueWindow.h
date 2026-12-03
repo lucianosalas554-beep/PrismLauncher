@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Ventana principal de SagiriPrism: barra lateral, carrusel, explorador estilo Modrinth, videos, cuenta y ajustes.
-// Usa el motor de Prism (instancias, cuentas, lanzamiento). Sin acentos a proposito.
+// Ventana principal de SagiriPrism con el diseno de la app de Modrinth: barra superior, barra lateral de iconos,
+// Biblioteca, Descubrir, Skins, Videos, Cuenta, Configuracion y pagina de instancia. Sin acentos a proposito.
 #pragma once
 
 #include <QJsonArray>
@@ -10,9 +10,7 @@
 #include <QPair>
 #include <QPixmap>
 #include <QPointer>
-#include <QRectF>
 #include <QTimer>
-#include <QVariantAnimation>
 #include <QWidget>
 #include <functional>
 
@@ -20,6 +18,7 @@ class InstancePage;
 class MainWindow;
 class SkinsPage;
 class QButtonGroup;
+class QCheckBox;
 class QComboBox;
 class QGridLayout;
 class QHBoxLayout;
@@ -28,44 +27,7 @@ class QLineEdit;
 class QListWidget;
 class QPushButton;
 class QStackedWidget;
-
-class BloqueCarousel : public QWidget {
-    Q_OBJECT
-   public:
-    struct Item {
-        QString id, name, sub;
-        QPixmap icon;
-        int hue = 0;
-    };
-    explicit BloqueCarousel(QWidget* parent = nullptr);
-    void setItems(const QList<Item>& items);
-    void select(const QString& id);
-    QString currentId() const;
-
-   signals:
-    void playRequested(const QString& id);
-    void editRequested(const QString& id);
-    void currentChanged(const QString& id);
-
-   protected:
-    void paintEvent(QPaintEvent* e) override;
-    void mousePressEvent(QMouseEvent* e) override;
-    void resizeEvent(QResizeEvent* e) override;
-
-   private:
-    void goTo(int i);
-    void layoutButtons();
-
-    QList<Item> m_items;
-    int m_cur = 0;
-    double m_pos = 0;
-    QVariantAnimation m_anim;
-    QPushButton* m_play = nullptr;
-    QPushButton* m_edit = nullptr;
-    QPushButton* m_prev = nullptr;
-    QPushButton* m_next = nullptr;
-    QList<QPair<int, QRectF>> m_hit;
-};
+class QVBoxLayout;
 
 class BloqueWindow : public QMainWindow {
     Q_OBJECT
@@ -75,35 +37,44 @@ class BloqueWindow : public QMainWindow {
    protected:
     void closeEvent(QCloseEvent* e) override;
     bool eventFilter(QObject* obj, QEvent* e) override;
+    void resizeEvent(QResizeEvent* e) override;
 
    private:
-    QWidget* makeHome();
-    QWidget* makeInstances();
-    QWidget* makeExplore();
+    enum Page { PageLibrary = 0, PageDiscover = 1, PageSkins = 2, PageVideos = 3, PageAccount = 4, PageSettings = 5, PageInstance = 6 };
+
+    QWidget* makeLibrary();
+    QWidget* makeDiscover();
     QWidget* makeVideos();
     QWidget* makeAccount();
     QWidget* makeSettings();
 
-    void go(int page);
+    void go(int page, bool record = true);
+    void goBack();
+    void goForward();
+    void restoreEntry(const QPair<int, QString>& e);
+    void updateCrumb();
+    void updateNavButtons();
+    void updateStatus();
     void applyTheme();
     void refresh();
-    void updateDetail();
+    void rebuildLibrary();
+    void rebuildRail();
     void updateAccount();
+    void showProfileMenu();
     void toast(const QString& text);
     QPixmap avatar(int px) const;
-    QString currentInstanceId() const;
 
+    void openInstance(const QString& id);
     void launch(const QString& id);
-    void editInstance(const QString& id);
     void changeIcon(const QString& id);
     void deleteInstance(const QString& id);
     void openFolder(const QString& id);
-    void openSkins();
     void createInstance();
+    void importModpack(const QString& path, const QString& name);
+    QString pickInstance();
 
-    void modrinthSearch(const QString& type, const QString& query, int offset, const std::function<void(const QJsonArray&)>& cb);
-    void loadPopular();
-    void loadExplore(bool reset);
+    void rebuildCategories();
+    void loadDiscover(bool reset);
     void installModpack(const QString& projectId, const QString& title);
     void installProject(const QString& projectId, const QString& type, const QString& instId, const QString& title);
     void fetchVersion(const QString& projectId, const QString& type, const QString& mc, const QString& loader, bool filtered,
@@ -113,31 +84,49 @@ class BloqueWindow : public QMainWindow {
 
     QPointer<MainWindow> m_classic;
     QStackedWidget* m_pages = nullptr;
-    QButtonGroup* m_nav = nullptr;
-    QLineEdit* m_search = nullptr;
-    QPushButton* m_chip = nullptr;
+    QButtonGroup* m_rail = nullptr;
+    QVBoxLayout* m_railInst = nullptr;
     QLabel* m_logo = nullptr;
-    BloqueCarousel* m_carousel = nullptr;
+    QLabel* m_crumbIcon = nullptr;
+    QLabel* m_crumbText = nullptr;
+    QLabel* m_status = nullptr;
+    QPushButton* m_backBtn = nullptr;
+    QPushButton* m_fwdBtn = nullptr;
+    QPushButton* m_avatarBtn = nullptr;
+    QTimer m_statusTimer;
+    QTimer m_resizeTimer;
+    QList<QPair<int, QString>> m_hist;
+    int m_histPos = -1;
+    QString m_curInst;
+
+    QLineEdit* m_libSearch = nullptr;
+    QComboBox* m_libSort = nullptr;
+    QComboBox* m_libGroup = nullptr;
+    QWidget* m_libHost = nullptr;
+    QVBoxLayout* m_libLayout = nullptr;
+
     InstancePage* m_instPage = nullptr;
     SkinsPage* m_skins = nullptr;
-    QListWidget* m_quick = nullptr;
-    QListWidget* m_grid = nullptr;
-    QHBoxLayout* m_popularRow = nullptr;
-    QWidget* m_detPanel = nullptr;
-    QLabel* m_detIcon = nullptr;
-    QLabel* m_detName = nullptr;
-    QLabel* m_detSub = nullptr;
 
-    QString m_exType = "modpack";
-    QLineEdit* m_exSearch = nullptr;
-    QComboBox* m_exInst = nullptr;
-    QGridLayout* m_exGrid = nullptr;
-    QWidget* m_exHost = nullptr;
-    QPushButton* m_exMore = nullptr;
-    QTimer m_exTimer;
-    int m_exOffset = 0;
-    int m_exCount = 0;
-    int m_exToken = 0;
+    QString m_dType = "modpack";
+    QLineEdit* m_dSearch = nullptr;
+    QComboBox* m_dSort = nullptr;
+    QComboBox* m_dLimit = nullptr;
+    QComboBox* m_dVer = nullptr;
+    QComboBox* m_dLoader = nullptr;
+    QVBoxLayout* m_dRows = nullptr;
+    QVBoxLayout* m_dCats = nullptr;
+    QList<QCheckBox*> m_dCatBoxes;
+    QLabel* m_dPageLabel = nullptr;
+    QWidget* m_dTargetRow = nullptr;
+    QLabel* m_dTargetLabel = nullptr;
+    QPushButton* m_dPrev = nullptr;
+    QPushButton* m_dNext = nullptr;
+    QTimer m_dTimer;
+    QString m_dInstId;
+    int m_dPage = 0;
+    int m_dTotal = 0;
+    int m_dToken = 0;
 
     QButtonGroup* m_vidTabs = nullptr;
     QStackedWidget* m_vidStack = nullptr;
@@ -147,5 +136,4 @@ class BloqueWindow : public QMainWindow {
     QLabel* m_accAvatar = nullptr;
     QLabel* m_accName = nullptr;
     QListWidget* m_accounts = nullptr;
-    QString m_filter;
 };
