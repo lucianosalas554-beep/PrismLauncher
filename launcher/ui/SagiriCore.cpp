@@ -159,7 +159,7 @@ static QString uiAsset(const QString& name, const std::function<void(QPainter&, 
     p.end();
     img.setDevicePixelRatio(2.0);
     img.save(path, "PNG");
-    return path.replace('\\', '/');
+    return QDir::fromNativeSeparators(path);
 }
 
 QString buildStyleSheet(const Theme& t, bool translucent, int alphaPct, const QString& fontFamily, int fontSize)

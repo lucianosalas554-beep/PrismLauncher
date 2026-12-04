@@ -1012,17 +1012,17 @@ void SkinsPage::recordCurrent()
 {
     if (!m_acct)
         return;
-    const QByteArray data = m_acct->accountData()->minecraftProfile.skin.data;
-    if (data.isEmpty())
+    const QByteArray png = m_acct->accountData()->minecraftProfile.skin.data;
+    if (png.isEmpty())
         return;
-    const QString sha = QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha1).toHex().left(10));
+    const QString sha = QString::fromLatin1(QCryptographicHash::hash(png, QCryptographicHash::Sha1).toHex().left(10));
     QDir dir(historyDir());
     dir.mkpath(".");
     if (!dir.entryList(QStringList() << ("*_" + sha + ".png")).isEmpty())
         return;
     QFile f(dir.filePath(QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + "_" + sha + ".png"));
     if (f.open(QIODevice::WriteOnly)) {
-        f.write(data);
+        f.write(png);
         f.close();
     }
 }
