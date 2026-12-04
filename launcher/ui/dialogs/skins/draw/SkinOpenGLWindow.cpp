@@ -18,6 +18,10 @@
 
 #include "ui/dialogs/skins/draw/SkinOpenGLWindow.h"
 
+#include <QLinearGradient>
+#include <QPainter>
+#include <QRadialGradient>
+
 #include <QMouseEvent>
 #include <QOpenGLBuffer>
 #include <QProcessEnvironment>
@@ -299,9 +303,24 @@ QImage generateChessboardImage(int width, int height, int tileSize, QColor baseC
 
 void SkinOpenGLWindow::generateBackgroundTexture(int width, int height, int tileSize)
 {
-    m_backgroundTexture = new QOpenGLTexture(generateChessboardImage(width, height, tileSize, m_baseColor));
-    m_backgroundTexture->setMinificationFilter(QOpenGLTexture::Nearest);
-    m_backgroundTexture->setMagnificationFilter(QOpenGLTexture::Nearest);
+    Q_UNUSED(width);
+    Q_UNUSED(height);
+    Q_UNUSED(tileSize);
+    // Bloque: fondo degradado suave con luz en el centro (fondo degradado suave) en lugar de cuadros
+    QImage img(256, 256, QImage::Format_RGB32);
+    QPainter bgp(&img);
+    QLinearGradient lg(0, 0, 0, 256);
+    lg.setColorAt(0.0, m_baseColor.lighter(140));
+    lg.setColorAt(1.0, m_baseColor.darker(170));
+    bgp.fillRect(img.rect(), lg);
+    QRadialGradient rg(128, 150, 150);
+    rg.setColorAt(0.0, QColor(255, 255, 255, 48));
+    rg.setColorAt(1.0, QColor(255, 255, 255, 0));
+    bgp.fillRect(img.rect(), rg);
+    bgp.end();
+    m_backgroundTexture = new QOpenGLTexture(img);
+    m_backgroundTexture->setMinificationFilter(QOpenGLTexture::Linear);
+    m_backgroundTexture->setMagnificationFilter(QOpenGLTexture::Linear);
 }
 
 void SkinOpenGLWindow::renderBackground()

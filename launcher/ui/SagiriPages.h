@@ -27,6 +27,7 @@ class QLabel;
 class QLineEdit;
 class QListWidget;
 class QPlainTextEdit;
+class QProgressBar;
 class QPushButton;
 class QStackedWidget;
 class QVBoxLayout;
@@ -101,6 +102,10 @@ class SkinsPage : public QWidget, public SkinProvider {
     void editSelected();
     void removeSelected();
     void updateControls();
+    void recordCurrent();
+    void rebuildHistory();
+    void addFromText();
+    QString historyDir() const;
 
     MinecraftAccountPtr m_acct;
     SkinList* m_list = nullptr;
@@ -114,6 +119,29 @@ class SkinsPage : public QWidget, public SkinProvider {
     QWidget* m_gridHost = nullptr;
     QGridLayout* m_grid = nullptr;
     QLabel* m_info = nullptr;
+    QWidget* m_histHost = nullptr;
+    QGridLayout* m_histGrid = nullptr;
+    QLabel* m_histInfo = nullptr;
+};
+
+// Pestana Descargas: muestra el progreso de instalaciones y descargas sin abrir ventanas aparte.
+class DownloadsPage : public QWidget {
+    Q_OBJECT
+   public:
+    explicit DownloadsPage(QWidget* parent = nullptr);
+
+   private:
+    struct Row {
+        QFrame* frame = nullptr;
+        QLabel* title = nullptr;
+        QLabel* status = nullptr;
+        QProgressBar* bar = nullptr;
+        QPushButton* btn = nullptr;
+    };
+    void sync();
+    QHash<int, Row> m_rows;
+    QVBoxLayout* m_list = nullptr;
+    QLabel* m_empty = nullptr;
 };
 
 // Crear una instancia eligiendo version de Minecraft y cargador de mods.

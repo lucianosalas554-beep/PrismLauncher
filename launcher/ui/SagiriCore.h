@@ -15,8 +15,13 @@
 #include <QPixmap>
 #include <QSettings>
 #include <QStringList>
+#include <QDateTime>
+#include <QImage>
 #include <QUrl>
 #include <functional>
+
+class QScrollArea;
+class QWidget;
 
 namespace Sagiri {
 
@@ -54,6 +59,47 @@ QIcon appIcon();
 QPushButton* makeButton(QWidget* parent, const QString& text, bool primary, const std::function<void()>& fn, const QString& iconName = QString());
 void clearLayout(QLayout* l);
 
+// Render 3D (proyeccion ortogonal) de una skin: cuerpo completo girado, con capas externas. No usa OpenGL.
+QPixmap skinRender(const QImage& texture, bool slim, int outW, int outH, double yawDeg = -28.0, double pitchDeg = 12.0);
+// Pinta la barra de titulo de Windows con los colores del tema (Windows 11; en Windows 10 solo modo oscuro).
+void tintTitleBar(QWidget* window, const Theme& t);
+// Desplazamiento suave con la rueda del raton.
+void installSmoothScroll(QScrollArea* area);
+// Aparicion suave (opacidad) con retraso opcional.
+void fadeIn(QWidget* w, int delayMs = 0);
+
+// Lista de descargas e instalaciones en curso (se muestra en la pestana Descargas).
+class Downloads : public QObject {
+    Q_OBJECT
+   public:
+    enum State { Running, Done, Failed };
+    struct Item {
+        int id = 0;
+        QString title, status;
+        qint64 done = 0, total = 0;
+        State state = Running;
+        std::function<void()> cancel;
+    };
+    static Downloads& get();
+    int begin(const QString& title, const QString& status = QString(), const std::function<void()>& cancel = {});
+    void update(int id, qint64 done, qint64 total, const QString& status = QString());
+    void finish(int id, bool ok, const QString& message = QString());
+    void setCancel(int id, const std::function<void()>& cancel);
+    void remove(int id);
+    void clearFinished();
+    QList<Item> items() const { return m_items; }
+    int runningCount() const;
+
+   signals:
+    void changed();
+    void finishedItem(const QString& title, bool ok, const QString& message);
+
+   private:
+    Downloads() = default;
+    QList<Item> m_items;
+    int m_next = 1;
+};
+
 // Peticiones de red con resultado en una funcion. El objeto 'ctx' evita llamar si ya no existe.
 class Http : public QObject {
     Q_OBJECT
@@ -61,6 +107,7 @@ class Http : public QObject {
     static Http& get();
     void bytes(const QUrl& url, QObject* ctx, const std::function<void(const QByteArray&)>& cb);
     void json(const QUrl& url, QObject* ctx, const std::function<void(const QJsonDocument&)>& cb);
+    void download(const QUrl& url, QObject* ctx, const std::function<void(qint64, qint64)>& progress, const std::function<void(const QByteArray&)>& done);
     void pixmap(const QUrl& url, QObject* ctx, const std::function<void(const QPixmap&)>& cb);
     void post(const QUrl& url, const QByteArray& body, QObject* ctx, const std::function<void(const QJsonDocument&)>& cb);
 

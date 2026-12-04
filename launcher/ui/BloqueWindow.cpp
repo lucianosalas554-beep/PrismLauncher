@@ -2,6 +2,10 @@
 #include "BloqueWindow.h"
 
 #include <QAbstractButton>
+#include <QApplication>
+#include <QDialog>
+#include <QGuiApplication>
+#include <QMainWindow>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -112,7 +116,13 @@ QScrollArea* wrapScroll(QWidget* inner)
     auto* s = new QScrollArea();
     s->setWidgetResizable(true);
     s->setFrameShape(QFrame::NoFrame);
-    s->setWidget(inner);
+    auto* holder = new QWidget();
+    auto* hl = new QVBoxLayout(holder);
+    hl->setContentsMargins(0, 0, 12, 0);
+    hl->addWidget(inner);
+    hl->addStretch(0);
+    s->setWidget(holder);
+    Sagiri::installSmoothScroll(s);
     return s;
 }
 
@@ -453,6 +463,11 @@ void BloqueWindow::closeEvent(QCloseEvent* e)
 
 bool BloqueWindow::eventFilter(QObject* obj, QEvent* e)
 {
+    if (e->type() == QEvent::Show && obj->isWidgetType()) {
+        auto* w = static_cast<QWidget*>(obj);
+        if (w->isWindow() && (qobject_cast<QMainWindow*>(w) || qobject_cast<QDialog*>(w)))
+            Sagiri::tintTitleBar(w, Sagiri::Config::get().theme());
+    }
     if (e->type() == QEvent::MouseButtonRelease) {
         if (auto* b = qobject_cast<QAbstractButton*>(obj)) {
             if (b->isEnabled() && b->window() == this)
@@ -461,7 +476,6 @@ bool BloqueWindow::eventFilter(QObject* obj, QEvent* e)
     }
     return QMainWindow::eventFilter(obj, e);
 }
-
 void BloqueWindow::applyTheme()
 {
     auto& cfg = Sagiri::Config::get();
@@ -470,21 +484,31 @@ void BloqueWindow::applyTheme()
     const bool translucent = t.glass || hasBg;
     const int alpha = cfg.value("glass_alpha", t.glass ? 18 : (hasBg ? 78 : 100)).toInt();
     const QString family = cfg.value("font").toString().isEmpty() ? t.font : cfg.value("font").toString();
-    setStyleSheet(Sagiri::buildStyleSheet(t, translucent, alpha, family, cfg.value("font_size", 10).toInt()));
+    // El estilo se aplica a toda la aplicacion: asi menus, dialogos y ventanas de Prism usan los mismos colores.
+    qApp->setStyleSheet(Sagiri::buildStyleSheet(t, translucent, alpha, family, cfg.value("font_size", 10).toInt()));
+    Sagiri::tintTitleBar(this, t);
+    for (QWidget* w : QApplication::topLevelWidgets()) {
+        if (w != this && w->isVisible() && (qobject_cast<QMainWindow*>(w) || qobject_cast<QDialog*>(w)))
+            Sagiri::tintTitleBar(w, t);
+    }
     if (centralWidget())
         centralWidget()->update();
+    if (m_dlBtn)
+        updateDownloadsButton();
 }
-
 void BloqueWindow::toast(const QString& text)
 {
     Sagiri::playSound(text.startsWith("No ") || text.startsWith("Error") ? "err" : "note");
+    const Sagiri::Theme t = Sagiri::Config::get().theme();
     auto* l = new QLabel(text, centralWidget());
-    l->setStyleSheet("background:rgba(15,24,43,0.96);color:#ffffff;border-radius:14px;padding:10px 18px;font-weight:600;");
+    l->setStyleSheet(QString("background:%1;color:%2;border:1px solid %3;border-radius:14px;padding:10px 18px;font-weight:600;")
+                         .arg(t.bg.darker(112).name(), t.text.name(), t.accent.name()));
     l->adjustSize();
     l->move((width() - l->width()) / 2, height() - l->height() - 28);
     l->show();
     l->raise();
-    QTimer::singleShot(3000, l, &QObject::deleteLater);
+    Sagiri::fadeIn(l);
+    QTimer::singleShot(3200, l, &QObject::deleteLater);
 }
 
 QPixmap BloqueWindow::avatar(int px) const
@@ -497,6 +521,19 @@ QPixmap BloqueWindow::avatar(int px) const
             return Sagiri::roundedPixmap(pm, px, px, px / 4);
     }
     if (auto acc = APPLICATION->accounts()->defaultAccount()) {
+        QImage tex;
+        if (tex.loadFromData(acc->accountData()->minecraftProfile.skin.data) && tex.width() >= 64 && tex.height() >= 32) {
+            QImage face(8, 8, QImage::Format_ARGB32);
+            face.fill(Qt::transparent);
+            QPainter fp(&face);
+            fp.drawImage(0, 0, tex, 8, 8, 8, 8);    // cara
+            fp.drawImage(0, 0, tex, 40, 8, 8, 8);   // capa externa (sombrero)
+            fp.end();
+            QPixmap pm = QPixmap::fromImage(face.scaled(px * 2, px * 2, Qt::IgnoreAspectRatio, Qt::FastTransformation));
+            QPixmap out = Sagiri::roundedPixmap(pm, px * 2, px * 2, px / 2);
+            out.setDevicePixelRatio(2.0);
+            return out;
+        }
         const QPixmap face = acc->getFace(px, px);
         if (!face.isNull())
             return Sagiri::roundedPixmap(face, px, px, px / 4);
@@ -609,25 +646,34 @@ void BloqueWindow::downloadVersionFile(const QJsonObject& version, const QString
     }
     const QString name = file.value("filename").toString();
     const QString sha1 = file.value("hashes").toObject().value("sha1").toString();
-    Http::get().bytes(QUrl(file.value("url").toString()), this, [this, dir, name, sha1, done](const QByteArray& b) {
-        if (b.isEmpty()) {
-            done(false, tr("No pude descargar el archivo."));
-            return;
-        }
-        if (!sha1.isEmpty() && QCryptographicHash::hash(b, QCryptographicHash::Sha1).toHex() != sha1.toLatin1()) {
-            done(false, tr("No coincide la firma del archivo descargado."));
-            return;
-        }
-        QDir().mkpath(dir);
-        QFile f(QDir(dir).filePath(name));
-        if (!f.open(QIODevice::WriteOnly)) {
-            done(false, tr("No pude guardar %1").arg(name));
-            return;
-        }
-        f.write(b);
-        f.close();
-        done(true, QString());
-    });
+    const int id = Sagiri::Downloads::get().begin(tr("Descargando %1").arg(name), tr("Conectando..."), {});
+    Http::get().download(
+        QUrl(file.value("url").toString()), this,
+        [id](qint64 a, qint64 b) { Sagiri::Downloads::get().update(id, a, b, QObject::tr("Descargando...")); },
+        [this, dir, name, sha1, done, id](const QByteArray& b) {
+            auto fail = [&](const QString& msg) {
+                Sagiri::Downloads::get().finish(id, false, msg);
+                done(false, msg);
+            };
+            if (b.isEmpty()) {
+                fail(tr("No pude descargar el archivo."));
+                return;
+            }
+            if (!sha1.isEmpty() && QCryptographicHash::hash(b, QCryptographicHash::Sha1).toHex() != sha1.toLatin1()) {
+                fail(tr("No coincide la firma del archivo descargado."));
+                return;
+            }
+            QDir().mkpath(dir);
+            QFile f(QDir(dir).filePath(name));
+            if (!f.open(QIODevice::WriteOnly)) {
+                fail(tr("No pude guardar %1").arg(name));
+                return;
+            }
+            f.write(b);
+            f.close();
+            Sagiri::Downloads::get().finish(id, true, tr("Guardado en la instancia"));
+            done(true, QString());
+        });
 }
 
 void BloqueWindow::installProject(const QString& projectId, const QString& type, const QString& instId, const QString& name)
@@ -643,13 +689,12 @@ void BloqueWindow::installProject(const QString& projectId, const QString& type,
         loader = loaderName(pp).toLower();
     }
     const QString dir = type == "mod" ? inst->modsRoot() : (type == "resourcepack" ? inst->resourcePacksDir() : inst->shaderPacksDir());
-    toast(tr("Descargando \"%1\"...").arg(name));
     fetchVersion(projectId, type, mc, loader, true, [this, dir, name, mc, loader, type](const QJsonObject& v) {
         if (v.isEmpty()) {
             toast(tr("No encontre una version compatible de \"%1\".").arg(name));
             return;
         }
-        downloadVersionFile(v, dir, [this, name](bool ok, const QString& msg) { toast(ok ? tr("\"%1\" instalado.").arg(name) : msg); });
+        downloadVersionFile(v, dir, [](bool, const QString&) {});
         if (type != "mod")
             return;
         for (const auto& dv : v.value("dependencies").toArray()) {
@@ -1008,6 +1053,8 @@ QWidget* BloqueWindow::makeSettings()
 BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
 {
     setAttribute(Qt::WA_DeleteOnClose);
+    setObjectName("bloque");
+    QGuiApplication::setApplicationDisplayName("SagiriPrism");
     setWindowTitle("SagiriPrism");
     setWindowIcon(Sagiri::appIcon());
     qApp->setWindowIcon(Sagiri::appIcon());
@@ -1055,6 +1102,15 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     th->addWidget(m_crumbIcon);
     th->addWidget(m_crumbText);
     th->addStretch(1);
+    m_dlBtn = new QPushButton(top);
+    m_dlBtn->setIcon(Sagiri::icon("download", Qt::white, 18));
+    m_dlBtn->setFixedHeight(32);
+    m_dlBtn->setMinimumWidth(36);
+    m_dlBtn->setToolTip(tr("Descargas"));
+    m_dlBtn->setStyleSheet("padding:0 10px;border-radius:16px;");
+    m_dlBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_dlBtn, &QPushButton::clicked, this, [this]() { go(PageDownloads); });
+    th->addWidget(m_dlBtn);
     m_status = new QLabel(top);
     m_status->setStyleSheet("background:rgba(255,255,255,0.07);border-radius:14px;padding:6px 14px;");
     th->addWidget(m_status);
@@ -1131,6 +1187,7 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     m_pages->addWidget(makeSettings());  // 5
     m_instPage = new InstancePage();
     m_pages->addWidget(m_instPage);      // 6
+    m_pages->addWidget(new DownloadsPage());  // 7
 
     connect(m_instPage, &InstancePage::backRequested, this, [this]() { go(PageLibrary); });
     connect(m_instPage, &InstancePage::playRequested, this, [this](const QString& id) { launch(id); });
@@ -1155,6 +1212,11 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     connect(APPLICATION->accounts(), &AccountList::defaultAccountChanged, this, [this]() { updateAccount(); });
     connect(APPLICATION->accounts(), &AccountList::listChanged, this, [this]() { updateAccount(); });
     connect(&Sagiri::Config::get(), &Sagiri::Config::changed, this, [this]() { applyTheme(); });
+    connect(&Sagiri::Downloads::get(), &Sagiri::Downloads::changed, this, [this]() { updateDownloadsButton(); });
+    connect(&Sagiri::Downloads::get(), &Sagiri::Downloads::finishedItem, this, [this](const QString& title, bool ok, const QString& msg) {
+        toast(ok ? tr("%1: listo").arg(title) : tr("No se pudo: %1 (%2)").arg(title, msg));
+        refresh();
+    });
 
     m_statusTimer.setInterval(2000);
     connect(&m_statusTimer, &QTimer::timeout, this, [this]() { updateStatus(); });
@@ -1253,16 +1315,27 @@ void BloqueWindow::updateNavButtons()
 
 void BloqueWindow::updateCrumb()
 {
-    static const char* names[7] = { "Inicio", "Descubrir contenido", "Selector de skin", "Videos y noticias", "Cuenta", "Configuracion", "" };
-    static const char* icons[7] = { "play", "store", "shirt", "video", "user", "gear", "box" };
-    const int p = m_pages->currentIndex();
-    QString text = QString::fromLatin1(names[qBound(0, p, 6)]);
+    static const char* names[8] = { "Inicio", "Descubrir contenido", "Selector de skin", "Videos y noticias", "Cuenta", "Configuracion", "", "Descargas" };
+    static const char* icons[8] = { "play", "store", "shirt", "video", "user", "gear", "box", "download" };
+    const int p = qBound(0, m_pages->currentIndex(), 7);
+    QString text = tr(names[p]);
     if (p == PageInstance) {
         if (auto* inst = APPLICATION->instances()->getInstanceById(m_curInst))
             text = inst->name();
     }
-    m_crumbText->setText(p == PageInstance ? text : tr(names[qBound(0, p, 6)]));
-    m_crumbIcon->setPixmap(Sagiri::icon(icons[qBound(0, p, 6)], Qt::white, 18).pixmap(18, 18));
+    m_crumbText->setText(text);
+    m_crumbIcon->setPixmap(Sagiri::icon(icons[p], Qt::white, 18).pixmap(18, 18));
+    setWindowTitle(text);
+}
+
+void BloqueWindow::updateDownloadsButton()
+{
+    const int n = Sagiri::Downloads::get().runningCount();
+    const QColor a = Sagiri::Config::get().theme().accent;
+    m_dlBtn->setText(n > 0 ? QString::number(n) : QString());
+    m_dlBtn->setStyleSheet(n > 0 ? QString("padding:0 12px;border-radius:16px;background:rgba(%1,%2,%3,0.25);border:1px solid %4;font-weight:700;")
+                                       .arg(a.red()).arg(a.green()).arg(a.blue()).arg(a.name())
+                                 : QString("padding:0 10px;border-radius:16px;"));
 }
 
 void BloqueWindow::updateStatus()
@@ -1534,6 +1607,7 @@ void BloqueWindow::rebuildLibrary()
                     deleteInstance(id);
             });
             g->addWidget(c, n / cols, n % cols);
+            Sagiri::fadeIn(c, qMin(n * 35, 420));
             ++n;
         }
         m_libLayout->addWidget(gw);
@@ -1701,9 +1775,12 @@ void BloqueWindow::rebuildCategories()
         n = int(sizeof(kCatShader) / sizeof(Cat));
     }
     for (int i = 0; i < n; ++i) {
-        auto* cb = new QCheckBox(tr(cats[i].label), m_dCats->parentWidget());
+        auto* cb = new QPushButton(tr(cats[i].label), m_dCats->parentWidget());
+        cb->setCheckable(true);
+        cb->setProperty("cat", true);
+        cb->setCursor(Qt::PointingHandCursor);
         cb->setProperty("facet", QString::fromLatin1(cats[i].facet));
-        connect(cb, &QCheckBox::toggled, this, [this]() { m_dTimer.start(); });
+        connect(cb, &QPushButton::toggled, this, [this]() { m_dTimer.start(); });
         m_dCats->addWidget(cb);
         m_dCatBoxes.append(cb);
     }
@@ -1755,13 +1832,14 @@ void BloqueWindow::loadDiscover(bool reset)
         QWidget* host = m_dRows->parentWidget();
         if (hits.isEmpty())
             m_dRows->addWidget(new QLabel(tr("No hay resultados (o no hay internet)."), host));
+        int shownRows = 0;
         for (const auto& hv : hits) {
             const QJsonObject h = hv.toObject();
             const QString id = h.value("project_id").toString(), name = h.value("title").toString(), type = m_dType;
             QString btn = tr("Instalar");
             if (type != "modpack")
                 btn = m_dInstId.isEmpty() ? tr("Anadir a una instancia") : tr("Anadir a la instancia");
-            m_dRows->addWidget(discoverRow(host, h, btn, [this, id, name, type]() {
+            auto* rowW = discoverRow(host, h, btn, [this, id, name, type]() {
                 if (type == "modpack") {
                     installModpack(id, name);
                     return;
@@ -1772,7 +1850,9 @@ void BloqueWindow::loadDiscover(bool reset)
                 if (inst.isEmpty())
                     return;
                 installProject(id, type, inst, name);
-            }));
+            });
+            Sagiri::fadeIn(rowW, qMin(shownRows++ * 30, 360));
+            m_dRows->addWidget(rowW);
         }
         m_dRows->addStretch(1);
         const int pages = qMax(1, (m_dTotal + limit - 1) / limit);
@@ -1783,10 +1863,8 @@ void BloqueWindow::loadDiscover(bool reset)
 }
 
 // ------------------------------------------------------------------ Modpacks
-void BloqueWindow::importModpack(const QString& path, const QString& name)
+void BloqueWindow::importModpack(const QString& path, const QString& name, int hubId)
 {
-    if (!m_classic)
-        return;
     QString instDir = APPLICATION->settings()->get("InstanceDir").toString();
     if (QDir::isRelativePath(instDir))
         instDir = QDir(APPLICATION->dataRoot()).absoluteFilePath(instDir);
@@ -1795,16 +1873,36 @@ void BloqueWindow::importModpack(const QString& path, const QString& name)
     task->setGroup(APPLICATION->settings()->get("LastUsedGroupForNewInstance").toString());
     task->setIcon("default");
     task->setTargetDir(instDir);
-    m_classic->instanceFromInstanceTask(task);
+    Task* t = APPLICATION->instances()->wrapInstanceTask(task);
+    t->setParent(this);
+    auto& hub = Sagiri::Downloads::get();
+    const int id = hubId > 0 ? hubId : hub.begin(tr("Instalando %1").arg(name), tr("Preparando..."), {});
+    QPointer<Task> guard(t);
+    hub.setCancel(id, [guard]() {
+        if (guard)
+            guard->abort();
+    });
+    connect(t, &Task::progress, this, [id](qint64 a, qint64 b) { Sagiri::Downloads::get().update(id, a, b); });
+    connect(t, &Task::status, this, [id](const QString& s) { Sagiri::Downloads::get().update(id, -1, -1, s); });
+    connect(t, &Task::succeeded, this, [this, id, t]() {
+        Sagiri::Downloads::get().finish(id, true, t->warnings().isEmpty() ? tr("Instalado") : tr("Instalado (con avisos)"));
+        refresh();
+    });
+    connect(t, &Task::failed, this, [id](const QString& reason) { Sagiri::Downloads::get().finish(id, false, reason); });
+    connect(t, &Task::aborted, this, [id]() { Sagiri::Downloads::get().finish(id, false, QObject::tr("Cancelado")); });
+    connect(t, &Task::finished, t, &QObject::deleteLater);
+    t->start();
 }
 
 void BloqueWindow::installModpack(const QString& projectId, const QString& name)
 {
-    toast(tr("Preparando \"%1\"...").arg(name));
-    Http::get().json(QUrl("https://api.modrinth.com/v2/project/" + projectId + "/version"), this, [this, name](const QJsonDocument& d) {
+    auto& hub = Sagiri::Downloads::get();
+    const int id = hub.begin(tr("Instalando %1").arg(name), tr("Buscando la ultima version..."), {});
+    go(PageDownloads);
+    Http::get().json(QUrl("https://api.modrinth.com/v2/project/" + projectId + "/version"), this, [this, name, id](const QJsonDocument& d) {
         const QJsonArray versions = d.array();
         if (versions.isEmpty()) {
-            toast(tr("No pude obtener las versiones de \"%1\".").arg(name));
+            Sagiri::Downloads::get().finish(id, false, tr("No pude obtener las versiones del modpack."));
             return;
         }
         QJsonObject file;
@@ -1816,25 +1914,29 @@ void BloqueWindow::installModpack(const QString& projectId, const QString& name)
             }
         }
         if (file.isEmpty()) {
-            toast(tr("No encontre el archivo del modpack."));
+            Sagiri::Downloads::get().finish(id, false, tr("No encontre el archivo del modpack."));
             return;
         }
         const QString fname = file.value("filename").toString();
-        Http::get().bytes(QUrl(file.value("url").toString()), this, [this, fname, name](const QByteArray& b) {
-            if (b.isEmpty()) {
-                toast(tr("No pude descargar el modpack."));
-                return;
-            }
-            const QString path = QDir::temp().filePath("sagiri-" + fname);
-            QFile f(path);
-            if (!f.open(QIODevice::WriteOnly)) {
-                toast(tr("No pude guardar el modpack descargado."));
-                return;
-            }
-            f.write(b);
-            f.close();
-            importModpack(path, name);
-        });
+        Http::get().download(
+            QUrl(file.value("url").toString()), this,
+            [id](qint64 a, qint64 b) { Sagiri::Downloads::get().update(id, a, b, QObject::tr("Descargando el modpack...")); },
+            [this, fname, name, id](const QByteArray& b) {
+                if (b.isEmpty()) {
+                    Sagiri::Downloads::get().finish(id, false, tr("No pude descargar el modpack."));
+                    return;
+                }
+                const QString path = QDir::temp().filePath("sagiri-" + fname);
+                QFile f(path);
+                if (!f.open(QIODevice::WriteOnly)) {
+                    Sagiri::Downloads::get().finish(id, false, tr("No pude guardar el modpack descargado."));
+                    return;
+                }
+                f.write(b);
+                f.close();
+                Sagiri::Downloads::get().update(id, 0, 0, QObject::tr("Instalando (descargando Minecraft y los mods)..."));
+                importModpack(path, name, id);
+            });
     });
 }
 

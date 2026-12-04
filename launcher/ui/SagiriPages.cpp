@@ -26,7 +26,11 @@
 #include <QMimeData>
 #include <QPainter>
 #include <QPainterPath>
+#include <QInputDialog>
 #include <QPlainTextEdit>
+#include <QProgressBar>
+#include <QSet>
+#include <QStandardPaths>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollArea>
@@ -38,6 +42,7 @@
 #include <QVBoxLayout>
 #include <QtConcurrent>
 #include <algorithm>
+#include <memory>
 
 #include "Application.h"
 #include "BaseInstance.h"
@@ -62,7 +67,13 @@ QScrollArea* wrapScroll(QWidget* inner)
     auto* s = new QScrollArea();
     s->setWidgetResizable(true);
     s->setFrameShape(QFrame::NoFrame);
-    s->setWidget(inner);
+    auto* holder = new QWidget();
+    auto* hl = new QVBoxLayout(holder);
+    hl->setContentsMargins(0, 0, 12, 0);
+    hl->addWidget(inner);
+    hl->addStretch(0);
+    s->setWidget(holder);
+    Sagiri::installSmoothScroll(s);
     return s;
 }
 
@@ -670,7 +681,7 @@ SkinsPage::SkinsPage(QWidget* parent) : QWidget(parent)
     left->addWidget(m_tag, 0, Qt::AlignHCenter);
     QWidget* previewWidget = nullptr;
     if (SkinOpenGLWindow::hasOpenGL()) {
-        m_preview = new SkinOpenGLWindow(this, palette().color(QPalette::Normal, QPalette::Base));
+        m_preview = new SkinOpenGLWindow(this, Sagiri::Config::get().theme().panel2);
         previewWidget = QWidget::createWindowContainer(m_preview, this);
     } else {
         m_previewLabel = new QLabel(this);
@@ -704,7 +715,25 @@ SkinsPage::SkinsPage(QWidget* parent) : QWidget(parent)
     m_grid = new QGridLayout(m_gridHost);
     m_grid->setSpacing(14);
     m_grid->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-    right->addWidget(wrapScroll(m_gridHost), 1);
+    auto* both = new QWidget();
+    auto* bv = new QVBoxLayout(both);
+    bv->setContentsMargins(0, 0, 0, 0);
+    bv->setSpacing(14);
+    bv->addWidget(m_gridHost);
+    auto* histTitle = new QLabel(tr("<h2>Historial de tu cuenta</h2>"), both);
+    bv->addWidget(histTitle);
+    m_histInfo = new QLabel(both);
+    m_histInfo->setWordWrap(true);
+    m_histInfo->setStyleSheet("color:#9aa7c7;");
+    bv->addWidget(m_histInfo);
+    m_histHost = new QWidget(both);
+    m_histGrid = new QGridLayout(m_histHost);
+    m_histGrid->setContentsMargins(0, 0, 0, 0);
+    m_histGrid->setSpacing(14);
+    m_histGrid->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    bv->addWidget(m_histHost);
+    bv->addStretch(1);
+    right->addWidget(wrapScroll(both), 1);
     h->addLayout(right, 1);
 }
 
@@ -737,7 +766,9 @@ void SkinsPage::reload()
         m_current = m_selected;
     }
     m_tag->setText(m_acct->profileName());
+    recordCurrent();
     rebuild();
+    rebuildHistory();
     select(m_selected);
 }
 
@@ -761,10 +792,18 @@ void SkinsPage::rebuild()
     at->setStyleSheet("border:0;");
     av->addWidget(plus);
     av->addWidget(at);
-    connect(add, &Sagiri::LinkCard::clicked, this, [this]() {
-        const QString f = QFileDialog::getOpenFileName(this, tr("Elegir skin"), QString(), tr("Skins (*.png)"));
-        if (!f.isEmpty())
-            addFile(f);
+    connect(add, &Sagiri::LinkCard::clicked, this, [this, add]() {
+        QMenu menu(this);
+        QAction* file = menu.addAction(Sagiri::icon("image", Qt::white, 18), tr("Desde un archivo..."));
+        QAction* text = menu.addAction(Sagiri::icon("search", Qt::white, 18), tr("Desde un nombre de usuario o enlace..."));
+        QAction* chosen = menu.exec(add->mapToGlobal(QPoint(add->width() / 2, add->height() / 2)));
+        if (chosen == file) {
+            const QString f = QFileDialog::getOpenFileName(this, tr("Elegir skin"), QString(), tr("Skins (*.png)"));
+            if (!f.isEmpty())
+                addFile(f);
+        } else if (chosen == text) {
+            addFromText();
+        }
     });
     m_grid->addWidget(add, 0, 0);
     ++n;
@@ -783,9 +822,10 @@ void SkinsPage::rebuild()
         v->setContentsMargins(10, 12, 10, 12);
         auto* img = new QLabel(c);
         img->setAlignment(Qt::AlignCenter);
-        img->setPixmap(frontView(skin->getTexture(), skin->getModel() == SkinModel::SLIM, 8));
+        img->setPixmap(Sagiri::skinRender(skin->getTexture(), skin->getModel() == SkinModel::SLIM, 176, 236));
         img->setStyleSheet("border:0;background:transparent;");
         v->addWidget(img, 1);
+        Sagiri::fadeIn(c, qMin(n * 40, 400));
         if (selected) {
             auto* row = new QHBoxLayout();
             auto* edit = Sagiri::makeButton(c, tr("Editar"), true, [this]() { editSelected(); }, "edit");
@@ -848,7 +888,7 @@ void SkinsPage::select(const QString& key)
     if (m_preview)
         m_preview->updateScene(skin);
     else if (m_previewLabel)
-        m_previewLabel->setPixmap(frontView(skin->getTexture(), skin->getModel() == SkinModel::SLIM, 10));
+        m_previewLabel->setPixmap(Sagiri::skinRender(skin->getTexture(), skin->getModel() == SkinModel::SLIM, 300, 420));
 }
 
 void SkinsPage::addFile(const QString& file)
@@ -938,16 +978,257 @@ void SkinsPage::apply()
     if (selectedCape != m_acct->accountData()->minecraftProfile.currentCape)
         skinUpload->addNetAction(makeCapeChangeRequest(m_acct->accessToken(), selectedCape));
     skinUpload->addTask(m_acct->refresh().staticCast<Task>());
-    ProgressDialog prog(this);
-    if (prog.execWithTask(skinUpload.get()) != QDialog::Accepted) {
-        emit toast(tr("No se pudo cambiar la skin."));
+
+    auto& hub = Sagiri::Downloads::get();
+    const int hubId = hub.begin(tr("Cambiando tu skin"), tr("Subiendo a Mojang..."), {});
+    const QString key = m_selected;
+    Task* job = skinUpload.get();
+    connect(job, &Task::progress, this, [hubId](qint64 a, qint64 b) { Sagiri::Downloads::get().update(hubId, a, b); });
+    connect(job, &Task::succeeded, this, [this, key, hubId]() {
+        if (auto* sk = m_list ? m_list->skin(key) : nullptr)
+            sk->setURL(m_acct->accountData()->minecraftProfile.skin.url);
+        m_current = key;
+        updateControls();
+        rebuild();
+        recordCurrent();
+        rebuildHistory();
+        Sagiri::Downloads::get().finish(hubId, true, tr("Skin aplicada a tu cuenta"));
+    });
+    connect(job, &Task::failed, this, [hubId](const QString& reason) { Sagiri::Downloads::get().finish(hubId, false, reason); });
+    auto conn = std::make_shared<QMetaObject::Connection>();
+    *conn = connect(job, &Task::finished, this, [skinUpload, conn]() { QObject::disconnect(*conn); });
+    skinUpload->start();
+}
+
+// ---------------------------------------------------------------- historial y anadir por texto
+QString SkinsPage::historyDir() const
+{
+    const QString who = m_acct ? m_acct->profileId().left(8) : QString("sin-cuenta");
+    return QDir(APPLICATION->dataRoot()).filePath("sagiriprism-skins/historial/" + who);
+}
+
+// Guarda en disco cada skin distinta que tu cuenta ha tenido puesta mientras usas SagiriPrism.
+void SkinsPage::recordCurrent()
+{
+    if (!m_acct)
+        return;
+    const QByteArray data = m_acct->accountData()->minecraftProfile.skin.data;
+    if (data.isEmpty())
+        return;
+    const QString sha = QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha1).toHex().left(10));
+    QDir dir(historyDir());
+    dir.mkpath(".");
+    if (!dir.entryList(QStringList() << ("*_" + sha + ".png")).isEmpty())
+        return;
+    QFile f(dir.filePath(QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + "_" + sha + ".png"));
+    if (f.open(QIODevice::WriteOnly)) {
+        f.write(data);
+        f.close();
+    }
+}
+
+void SkinsPage::rebuildHistory()
+{
+    Sagiri::clearLayout(m_histGrid);
+    QDir dir(historyDir());
+    const QStringList files = dir.entryList(QStringList() << "*.png", QDir::Files, QDir::Name | QDir::Reversed);
+    m_histInfo->setText(files.isEmpty() ? tr("Aqui apareceran las skins que uses en tu cuenta desde ahora. Mojang no guarda las anteriores: para recuperar skins viejas, abre tu perfil en NameMC, copia el enlace de la imagen de la skin y pegalo en \"Anadir skin\" > \"Desde un nombre de usuario o enlace\".")
+                                        : tr("Skins que has tenido puestas en tu cuenta (se guardan solas cada vez que abres esta pestana)."));
+    int n = 0;
+    for (const QString& fn : files) {
+        if (n >= 60)
+            break;
+        const QString path = dir.filePath(fn);
+        const QImage img(path);
+        if (img.isNull())
+            continue;
+        auto* c = new QFrame(m_histHost);
+        c->setObjectName("card");
+        c->setFixedSize(200, 330);
+        auto* v = new QVBoxLayout(c);
+        v->setContentsMargins(10, 12, 10, 12);
+        auto* pic = new QLabel(c);
+        pic->setAlignment(Qt::AlignCenter);
+        pic->setStyleSheet("border:0;background:transparent;");
+        pic->setPixmap(Sagiri::skinRender(img, false, 176, 226));
+        v->addWidget(pic, 1);
+        const QDateTime when = QDateTime::fromString(fn.left(15), "yyyyMMdd-HHmmss");
+        auto* date = new QLabel(when.isValid() ? when.toString("dd/MM/yyyy HH:mm") : fn, c);
+        date->setAlignment(Qt::AlignCenter);
+        date->setStyleSheet("border:0;color:#9aa7c7;");
+        v->addWidget(date);
+        v->addWidget(Sagiri::makeButton(c, tr("Guardar en mis skins"), false, [this, path, when]() {
+            if (!m_list)
+                return;
+            const QString name = "historial " + (when.isValid() ? when.toString("yyyy-MM-dd HH.mm") : QString("skin"));
+            const QString msg = m_list->installSkin(path, name + ".png");
+            emit toast(msg.isEmpty() ? tr("Skin guardada en tus skins.") : msg);
+            rebuild();
+        }, "plus"));
+        Sagiri::fadeIn(c, qMin(n * 40, 400));
+        m_histGrid->addWidget(c, n / 3, n % 3);
+        ++n;
+    }
+}
+
+// Anade una skin desde el nombre de un jugador (API de Mojang) o desde un enlace directo a una imagen PNG.
+void SkinsPage::addFromText()
+{
+    if (!m_list)
+        return;
+    bool ok = false;
+    const QString text = QInputDialog::getText(this, tr("Anadir skin"), tr("Nombre de usuario de Minecraft o enlace a la imagen PNG de la skin:"), QLineEdit::Normal, QString(), &ok).trimmed();
+    if (!ok || text.isEmpty())
+        return;
+    auto saveBytes = [this](const QByteArray& png, const QString& name) {
+        QImage img;
+        if (png.isEmpty() || !img.loadFromData(png)) {
+            emit toast(tr("No pude descargar una skin valida."));
+            return;
+        }
+        QTemporaryDir tmp;
+        const QString file = tmp.filePath("skin.png");
+        if (!tmp.isValid() || !img.save(file, "PNG")) {
+            emit toast(tr("No pude guardar la skin."));
+            return;
+        }
+        const QString msg = m_list->installSkin(file, name + ".png");
+        emit toast(msg.isEmpty() ? tr("Skin anadida.") : msg);
+        rebuild();
+    };
+    if (text.startsWith("http", Qt::CaseInsensitive)) {
+        QUrl url(text);
+        const QRegularExpressionMatch m = QRegularExpression("namemc\\.com/skin/([0-9a-fA-F]+)").match(text);
+        if (m.hasMatch())
+            url = QUrl("https://s.namemc.com/i/" + m.captured(1) + ".png");
+        const QString name = QFileInfo(url.path()).completeBaseName().isEmpty() ? QString("skin web") : QFileInfo(url.path()).completeBaseName();
+        Sagiri::Http::get().bytes(url, this, [saveBytes, name](const QByteArray& b) { saveBytes(b, name); });
         return;
     }
-    skin->setURL(m_acct->accountData()->minecraftProfile.skin.url);
-    m_current = m_selected;
-    updateControls();
-    rebuild();
-    emit toast(tr("Skin aplicada a tu cuenta."));
+    Sagiri::Http::get().json(QUrl("https://api.mojang.com/users/profiles/minecraft/" + QString::fromUtf8(QUrl::toPercentEncoding(text))), this, [this, text, saveBytes](const QJsonDocument& d) {
+        const QString id = d.object().value("id").toString();
+        if (id.isEmpty()) {
+            emit toast(tr("No encontre al jugador \"%1\".").arg(text));
+            return;
+        }
+        Sagiri::Http::get().json(QUrl("https://sessionserver.mojang.com/session/minecraft/profile/" + id), this, [this, text, saveBytes](const QJsonDocument& pd) {
+            const QJsonArray props = pd.object().value("properties").toArray();
+            if (props.isEmpty()) {
+                emit toast(tr("Mojang no devolvio la skin (espera un momento e intenta otra vez)."));
+                return;
+            }
+            const QJsonObject tex = QJsonDocument::fromJson(QByteArray::fromBase64(props.first().toObject().value("value").toString().toLatin1())).object();
+            const QString skinUrl = tex.value("textures").toObject().value("SKIN").toObject().value("url").toString();
+            if (skinUrl.isEmpty()) {
+                emit toast(tr("Ese jugador no tiene skin personalizada."));
+                return;
+            }
+            Sagiri::Http::get().bytes(QUrl(skinUrl), this, [saveBytes, text](const QByteArray& b) { saveBytes(b, text); });
+        });
+    });
+}
+
+// ================================================================= DownloadsPage
+DownloadsPage::DownloadsPage(QWidget* parent) : QWidget(parent)
+{
+    auto* v = new QVBoxLayout(this);
+    v->setContentsMargins(0, 0, 0, 0);
+    v->setSpacing(12);
+    auto* head = new QHBoxLayout();
+    head->addWidget(new QLabel(tr("<h1>Descargas</h1>")), 1);
+    head->addWidget(Sagiri::makeButton(this, tr("Limpiar terminadas"), false, []() { Sagiri::Downloads::get().clearFinished(); }, "trash"));
+    v->addLayout(head);
+    auto* host = new QWidget();
+    m_list = new QVBoxLayout(host);
+    m_list->setContentsMargins(0, 0, 0, 0);
+    m_list->setSpacing(10);
+    m_empty = new QLabel(tr("No hay descargas ni instalaciones en curso. Cuando instales un modpack, un mod o cambies tu skin, el progreso aparecera aqui."), host);
+    m_empty->setWordWrap(true);
+    m_empty->setStyleSheet("color:#9aa7c7;");
+    m_list->addWidget(m_empty);
+    m_list->addStretch(1);
+    v->addWidget(wrapScroll(host), 1);
+    connect(&Sagiri::Downloads::get(), &Sagiri::Downloads::changed, this, [this]() { sync(); });
+    sync();
+}
+
+void DownloadsPage::sync()
+{
+    const auto items = Sagiri::Downloads::get().items();
+    QSet<int> alive;
+    int index = 0;
+    for (const auto& it : items) {
+        alive.insert(it.id);
+        Row r = m_rows.value(it.id);
+        if (!r.frame) {
+            r.frame = new QFrame();
+            r.frame->setObjectName("card");
+            auto* h = new QHBoxLayout(r.frame);
+            h->setContentsMargins(16, 14, 16, 14);
+            h->setSpacing(14);
+            auto* ic = new QLabel(r.frame);
+            ic->setPixmap(Sagiri::icon("download", Qt::white, 26).pixmap(26, 26));
+            h->addWidget(ic, 0, Qt::AlignTop);
+            auto* col = new QVBoxLayout();
+            col->setSpacing(6);
+            r.title = new QLabel(r.frame);
+            r.status = new QLabel(r.frame);
+            r.status->setStyleSheet("color:#9aa7c7;");
+            r.bar = new QProgressBar(r.frame);
+            r.bar->setTextVisible(false);
+            col->addWidget(r.title);
+            col->addWidget(r.status);
+            col->addWidget(r.bar);
+            h->addLayout(col, 1);
+            r.btn = new QPushButton(r.frame);
+            h->addWidget(r.btn, 0, Qt::AlignVCenter);
+            const int id = it.id;
+            connect(r.btn, &QPushButton::clicked, this, [id]() {
+                auto& hub = Sagiri::Downloads::get();
+                for (const auto& x : hub.items()) {
+                    if (x.id != id)
+                        continue;
+                    if (x.state == Sagiri::Downloads::Running) {
+                        if (x.cancel)
+                            x.cancel();
+                    } else {
+                        hub.remove(id);
+                    }
+                    break;
+                }
+            });
+            m_list->insertWidget(index, r.frame);
+            Sagiri::fadeIn(r.frame);
+            m_rows.insert(it.id, r);
+        }
+        r.title->setText("<b>" + it.title.toHtmlEscaped() + "</b>");
+        r.status->setText(it.status);
+        if (it.state == Sagiri::Downloads::Running) {
+            if (it.total > 0) {
+                r.bar->setRange(0, 1000);
+                r.bar->setValue(int(1000.0 * double(it.done) / double(it.total)));
+            } else {
+                r.bar->setRange(0, 0);
+            }
+            r.btn->setText(tr("Cancelar"));
+            r.btn->setVisible(bool(it.cancel));
+        } else {
+            r.bar->setRange(0, 1000);
+            r.bar->setValue(it.state == Sagiri::Downloads::Done ? 1000 : 0);
+            r.btn->setText(tr("Quitar"));
+            r.btn->setVisible(true);
+        }
+        ++index;
+    }
+    for (auto i = m_rows.begin(); i != m_rows.end();) {
+        if (!alive.contains(i.key())) {
+            i.value().frame->deleteLater();
+            i = m_rows.erase(i);
+        } else {
+            ++i;
+        }
+    }
+    m_empty->setVisible(items.isEmpty());
 }
 
 // ======================================================== CreateInstanceDialog

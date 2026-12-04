@@ -40,7 +40,7 @@ class BloqueWindow : public QMainWindow {
     void resizeEvent(QResizeEvent* e) override;
 
    private:
-    enum Page { PageLibrary = 0, PageDiscover = 1, PageSkins = 2, PageVideos = 3, PageAccount = 4, PageSettings = 5, PageInstance = 6 };
+    enum Page { PageLibrary = 0, PageDiscover = 1, PageSkins = 2, PageVideos = 3, PageAccount = 4, PageSettings = 5, PageInstance = 6, PageDownloads = 7 };
 
     QWidget* makeLibrary();
     QWidget* makeDiscover();
@@ -55,6 +55,7 @@ class BloqueWindow : public QMainWindow {
     void updateCrumb();
     void updateNavButtons();
     void updateStatus();
+    void updateDownloadsButton();
     void applyTheme();
     void refresh();
     void rebuildLibrary();
@@ -70,7 +71,7 @@ class BloqueWindow : public QMainWindow {
     void deleteInstance(const QString& id);
     void openFolder(const QString& id);
     void createInstance();
-    void importModpack(const QString& path, const QString& name);
+    void importModpack(const QString& path, const QString& name, int hubId = 0);
     QString pickInstance();
 
     void rebuildCategories();
@@ -93,6 +94,7 @@ class BloqueWindow : public QMainWindow {
     QPushButton* m_backBtn = nullptr;
     QPushButton* m_fwdBtn = nullptr;
     QPushButton* m_avatarBtn = nullptr;
+    QPushButton* m_dlBtn = nullptr;
     QTimer m_statusTimer;
     QTimer m_resizeTimer;
     QList<QPair<int, QString>> m_hist;
@@ -116,7 +118,7 @@ class BloqueWindow : public QMainWindow {
     QComboBox* m_dLoader = nullptr;
     QVBoxLayout* m_dRows = nullptr;
     QVBoxLayout* m_dCats = nullptr;
-    QList<QCheckBox*> m_dCatBoxes;
+    QList<QPushButton*> m_dCatBoxes;
     QLabel* m_dPageLabel = nullptr;
     QWidget* m_dTargetRow = nullptr;
     QLabel* m_dTargetLabel = nullptr;

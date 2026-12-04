@@ -4,6 +4,7 @@
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QDialogButtonBox>
+#include <QScreen>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -312,7 +313,11 @@ void PixelCanvas::wheelEvent(QWheelEvent* e)
 SkinEditorDialog::SkinEditorDialog(QWidget* parent, const QImage& skin, bool slim, const QString& name) : QDialog(parent)
 {
     setWindowTitle(tr("Editor de skin"));
-    resize(1320, 800);
+    setMinimumSize(780, 520);
+    {  // el tamano se adapta a la pantalla para que los botones de abajo siempre se vean
+        const QRect avail = screen() ? screen()->availableGeometry() : QRect(0, 0, 1280, 720);
+        resize(qMin(1320, int(avail.width() * 0.92)), qMin(800, int(avail.height() * 0.88)));
+    }
 
     QImage img = skin.convertToFormat(QImage::Format_ARGB32);
     if (img.size() != QSize(64, 64)) {  // skins antiguas 64x32: se copian a un lienzo 64x64
@@ -376,7 +381,7 @@ SkinEditorDialog::SkinEditorDialog(QWidget* parent, const QImage& skin, bool sli
         m_previewLabel->setAlignment(Qt::AlignCenter);
         previewWidget = m_previewLabel;
     }
-    previewWidget->setMinimumSize(380, 480);
+    previewWidget->setMinimumSize(240, 280);
     auto* center = new QVBoxLayout();
     center->addWidget(new QLabel(tr("<b>Vista 3D</b> (arrastra para girar)"), this));
     center->addWidget(previewWidget, 1);
@@ -394,7 +399,7 @@ SkinEditorDialog::SkinEditorDialog(QWidget* parent, const QImage& skin, bool sli
     auto* scroll = new QScrollArea(this);
     scroll->setWidget(m_canvas);
     scroll->setAlignment(Qt::AlignCenter);
-    scroll->setMinimumSize(420, 420);
+    scroll->setMinimumSize(300, 240);
     right->addWidget(scroll, 1);
     auto* zoomRow = new QHBoxLayout();
     auto* zoom = new QSlider(Qt::Horizontal, this);
@@ -473,16 +478,20 @@ SkinEditorDialog::SkinEditorDialog(QWidget* parent, const QImage& skin, bool sli
     right->addLayout(layers);
 
     m_name = new QLineEdit(name + " editada", this);
-    right->addWidget(new QLabel(tr("Nombre de la skin"), this));
-    right->addWidget(m_name);
 
     auto* body = new QHBoxLayout();
     body->addLayout(toolbar);
     body->addLayout(center, 3);
     auto* rightW = new QWidget(this);
     rightW->setLayout(right);
-    rightW->setFixedWidth(460);
-    body->addWidget(rightW);
+    rightW->setMinimumWidth(430);
+    auto* rightScroll = new QScrollArea(this);
+    rightScroll->setWidget(rightW);
+    rightScroll->setWidgetResizable(true);
+    rightScroll->setFrameShape(QFrame::NoFrame);
+    rightScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    rightScroll->setFixedWidth(470);
+    body->addWidget(rightScroll);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     buttons->button(QDialogButtonBox::Ok)->setText(tr("Guardar como skin nueva"));
@@ -491,7 +500,11 @@ SkinEditorDialog::SkinEditorDialog(QWidget* parent, const QImage& skin, bool sli
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     auto* root = new QVBoxLayout(this);
     root->addLayout(body, 1);
-    root->addWidget(buttons);
+    auto* bottom = new QHBoxLayout();  // barra fija de abajo: nombre y botones siempre visibles
+    bottom->addWidget(new QLabel(tr("Nombre de la skin:"), this));
+    bottom->addWidget(m_name, 1);
+    bottom->addWidget(buttons);
+    root->addLayout(bottom);
 
     // atajos de teclado
     auto shortcut = [this](const char* keys, const std::function<void()>& fn) {

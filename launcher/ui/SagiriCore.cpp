@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "SagiriCore.h"
 
+#include <QGraphicsOpacityEffect>
+#include <QMainWindow>
+#include <QDialog>
+#include <QPropertyAnimation>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QWheelEvent>
+#include <QDir>
+#include <QPolygonF>
+#include <algorithm>
+
 #include <QBuffer>
 #include <QDataStream>
 #include <QFileInfo>
@@ -131,6 +144,24 @@ static QString rgba(const QColor& c, double a)
     return QString("rgba(%1,%2,%3,%4)").arg(c.red()).arg(c.green()).arg(c.blue()).arg(a, 0, 'f', 2);
 }
 
+// Imagenes pequenas que el QSS no puede dibujar solo (interruptor, flechas, casillas). Se generan en una carpeta temporal.
+static QString uiAsset(const QString& name, const std::function<void(QPainter&, int, int)>& draw, int w, int h)
+{
+    const QString dir = QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation)).filePath("sagiriprism-ui");
+    QDir().mkpath(dir);
+    const QString path = QDir(dir).filePath(name + ".png");
+    QImage img(w * 2, h * 2, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::transparent);
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.scale(2, 2);
+    draw(p, w, h);
+    p.end();
+    img.setDevicePixelRatio(2.0);
+    img.save(path, "PNG");
+    return path.replace('\\', '/');
+}
+
 QString buildStyleSheet(const Theme& t, bool translucent, int alphaPct, const QString& fontFamily, int fontSize)
 {
     const double a = translucent ? qBound(0, alphaPct, 100) / 100.0 : 1.0;
@@ -163,27 +194,118 @@ QPushButton[nav="true"]:hover { background:@PANEL2; color:@TEXT; }
 QPushButton[nav="true"]:checked { background:@ACCENTA; color:@TEXT; }
 QPushButton[seg="true"]:checked { background:@ACCENT; color:@ONACC; border:0; }
 QLineEdit, QSpinBox, QComboBox, QPlainTextEdit { background:@INPUT; color:@TEXT; border:1px solid @LINE; border-radius:@Rpx; padding:8px 12px; selection-background-color:@ACCENT; selection-color:@ONACC; }
-QComboBox QAbstractItemView { background:@SOLID; color:@TEXT; selection-background-color:@ACCENT; border:1px solid @LINE; }
+QMainWindow { background:@SOLID; }
+QMainWindow#bloque { background:transparent; }
+QDialog, QMessageBox { background:@SOLID; }
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus { border:1px solid @ACCENT; }
+QComboBox { padding-right:34px; }
+QComboBox::drop-down { subcontrol-origin:padding; subcontrol-position:center right; width:30px; border:0; background:transparent; }
+QComboBox::down-arrow { image:url(@ARROWD); width:12px; height:12px; }
+QComboBox QAbstractItemView { background:@SOLID; color:@TEXT; selection-background-color:@ACCENTA; selection-color:@TEXT; border:1px solid @LINE; border-radius:@Rpx; outline:0; padding:4px; }
+QComboBox QAbstractItemView::item { padding:6px 10px; min-height:22px; border-radius:6px; }
+QSpinBox::up-button, QSpinBox::down-button { width:0; border:0; }
+QMenu { background:@SOLID; color:@TEXT; border:1px solid @LINE; border-radius:@Rpx; padding:6px; }
+QMenu::item { padding:8px 30px 8px 12px; border-radius:8px; margin:1px 0; background:transparent; }
+QMenu::item:selected { background:@ACCENTA; color:@TEXT; }
+QMenu::item:disabled { color:@MUTED; }
+QMenu::icon { padding-left:6px; }
+QMenu::separator { height:1px; background:@LINE; margin:6px 8px; }
+QMenu::right-arrow { image:url(@ARROWR); width:12px; height:12px; margin-right:8px; }
+QCheckBox::indicator, QRadioButton::indicator { width:18px; height:18px; }
+QCheckBox::indicator:unchecked { image:url(@CBOFF); }
+QCheckBox::indicator:checked { image:url(@CBON); }
+QRadioButton::indicator:unchecked { image:url(@ROFF); }
+QRadioButton::indicator:checked { image:url(@RON); }
+QProgressBar { background:@PANEL2; border:0; border-radius:7px; text-align:center; color:@TEXT; min-height:14px; max-height:14px; }
+QProgressBar::chunk { background:@ACCENT; border-radius:7px; }
+QListView, QTreeView, QTableView { background:transparent; color:@TEXT; border:1px solid @LINE; border-radius:@Rpx; outline:0; alternate-background-color:@PANEL; selection-background-color:@ACCENTA; selection-color:@TEXT; }
+QListView::item:selected, QTreeView::item:selected, QTableView::item:selected { background:@ACCENTA; color:@TEXT; }
+QListView::item:hover, QTreeView::item:hover { background:@PANEL2; }
+QHeaderView::section { background:@PANEL; color:@MUTED; border:0; padding:6px 10px; }
+QGroupBox { border:1px solid @LINE; border-radius:@Rpx; margin-top:14px; padding-top:10px; }
+QGroupBox::title { subcontrol-origin:margin; left:12px; color:@MUTED; }
+QTextEdit, QTextBrowser { background:@INPUT; color:@TEXT; border:1px solid @LINE; border-radius:@Rpx; }
+QSplitter::handle { background:@LINE; }
+QToolBar, QStatusBar { background:@SIDE; color:@TEXT; border:0; }
+QToolButton { background:transparent; color:@TEXT; border:0; border-radius:@Rpx; padding:6px; }
+QToolButton:hover { background:@PANEL2; }
+QPushButton[cat="true"] { text-align:left; background:transparent; border:0; border-radius:8px; padding:6px 10px; color:@MUTED; font-weight:500; }
+QPushButton[cat="true"]:hover { background:@PANEL2; color:@TEXT; }
+QPushButton[cat="true"]:checked { background:@ACCENTA; color:@TEXT; }
 QListWidget { background:transparent; color:@TEXT; border:0; outline:0; }
 QListWidget::item { padding:6px; border-radius:@Rpx; }
 QListWidget::item:hover { background:@PANEL2; }
 QListWidget::item:selected { background:@ACCENTA; color:@TEXT; }
 #card, #panel { background:@PANEL; border:1px solid @LINE; border-radius:@R2px; }
 QScrollArea, QScrollArea > QWidget > QWidget { background:transparent; }
-QScrollBar:vertical { background:transparent; width:10px; }
-QScrollBar::handle:vertical { background:@PANEL2H; border-radius:5px; min-height:30px; }
-QScrollBar:horizontal { background:transparent; height:10px; }
-QScrollBar::handle:horizontal { background:@PANEL2H; border-radius:5px; min-width:30px; }
+QScrollBar:vertical { background:transparent; width:14px; margin:8px 3px 8px 3px; }
+QScrollBar::handle:vertical { background:@PANEL2H; border-radius:4px; min-height:40px; }
+QScrollBar::handle:vertical:hover { background:@ACCENT; }
+QScrollBar:horizontal { background:transparent; height:14px; margin:3px 8px 3px 8px; }
+QScrollBar::handle:horizontal { background:@PANEL2H; border-radius:4px; min-width:40px; }
+QScrollBar::handle:horizontal:hover { background:@ACCENT; }
 QScrollBar::add-line, QScrollBar::sub-line { height:0; width:0; }
+QScrollBar::add-page, QScrollBar::sub-page { background:transparent; }
 QSlider::groove:horizontal { height:6px; background:@PANEL2; border-radius:3px; }
 QSlider::handle:horizontal { background:@ACCENT; width:16px; margin:-5px 0; border-radius:8px; }
 QTabWidget::pane { border:0; }
 QTabBar::tab { background:transparent; color:@MUTED; padding:10px 18px; border-radius:@Rpx; margin-right:4px; }
 QTabBar::tab:selected { background:@ACCENTA; color:@TEXT; }
-QCheckBox[switch="true"]::indicator { width:40px; height:22px; border-radius:11px; background:@PANEL2H; border:1px solid @LINE; }
-QCheckBox[switch="true"]::indicator:checked { background:@ACCENT; }
+QCheckBox[switch="true"]::indicator { width:44px; height:24px; }
+QCheckBox[switch="true"]::indicator:unchecked { image:url(@SWOFF); }
+QCheckBox[switch="true"]::indicator:checked { image:url(@SWON); }
 QToolTip { background:@SOLID; color:@TEXT; border:1px solid @LINE; padding:4px; }
 )QSS";
+    {
+        const QColor off = t.panel2.lighter(150), muted = t.muted;
+        const QColor acc = t.accent, onAcc = t.onAccent;
+        auto pill = [](QPainter& p, int w, int h, const QColor& bg, bool right, const QColor& knob) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(bg);
+            p.drawRoundedRect(QRectF(0, 0, w, h), h / 2.0, h / 2.0);
+            p.setBrush(knob);
+            const double d = h - 6;
+            p.drawEllipse(QRectF(right ? w - d - 3 : 3, 3, d, d));
+        };
+        q.replace("@SWOFF", uiAsset("sw_off_" + off.name().mid(1), [&](QPainter& p, int w, int h) { pill(p, w, h, off, false, QColor("#ffffff")); }, 44, 24));
+        q.replace("@SWON", uiAsset("sw_on_" + acc.name().mid(1), [&](QPainter& p, int w, int h) { pill(p, w, h, acc, true, QColor("#ffffff")); }, 44, 24));
+        auto chevron = [muted](bool down) {
+            return [muted, down](QPainter& p, int w, int h) {
+                p.setPen(QPen(muted, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                if (down)
+                    p.drawPolyline(QPolygonF({ QPointF(w * 0.2, h * 0.35), QPointF(w * 0.5, h * 0.68), QPointF(w * 0.8, h * 0.35) }));
+                else
+                    p.drawPolyline(QPolygonF({ QPointF(w * 0.35, h * 0.2), QPointF(w * 0.68, h * 0.5), QPointF(w * 0.35, h * 0.8) }));
+            };
+        };
+        q.replace("@ARROWD", uiAsset("ad_" + muted.name().mid(1), chevron(true), 12, 12));
+        q.replace("@ARROWR", uiAsset("ar_" + muted.name().mid(1), chevron(false), 12, 12));
+        q.replace("@CBOFF", uiAsset("cb_off_" + off.name().mid(1), [&](QPainter& p, int w, int h) {
+            p.setPen(QPen(off, 1.6));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), 5, 5);
+        }, 18, 18));
+        q.replace("@CBON", uiAsset("cb_on_" + acc.name().mid(1), [&](QPainter& p, int w, int h) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(acc);
+            p.drawRoundedRect(QRectF(0, 0, w, h), 5, 5);
+            p.setPen(QPen(onAcc, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.drawPolyline(QPolygonF({ QPointF(w * 0.25, h * 0.52), QPointF(w * 0.44, h * 0.70), QPointF(w * 0.76, h * 0.32) }));
+        }, 18, 18));
+        q.replace("@ROFF", uiAsset("ro_off_" + off.name().mid(1), [&](QPainter& p, int w, int h) {
+            p.setPen(QPen(off, 1.6));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(QRectF(1, 1, w - 2, h - 2));
+        }, 18, 18));
+        q.replace("@RON", uiAsset("ro_on_" + acc.name().mid(1), [&](QPainter& p, int w, int h) {
+            p.setPen(QPen(acc, 1.8));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(QRectF(1, 1, w - 2, h - 2));
+            p.setPen(Qt::NoPen);
+            p.setBrush(acc);
+            p.drawEllipse(QRectF(w * 0.3, h * 0.3, w * 0.4, h * 0.4));
+        }, 18, 18));
+    }
     q.replace("@FONT", fontFamily.isEmpty() ? QString() : QString("font-family:\"%1\";").arg(fontFamily));
     q.replace("@SIZE", QString::number(qBound(8, fontSize, 18)));
     q.replace("@TEXT", t.text.name());
@@ -532,6 +654,326 @@ void Http::pixmap(const QUrl& url, QObject* ctx, const std::function<void(const 
             cb(pm);
         }
     });
+}
+
+// ------------------------------------------------------------ Descargas (red con progreso)
+void Http::download(const QUrl& url, QObject* ctx, const std::function<void(qint64, qint64)>& progress, const std::function<void(const QByteArray&)>& done)
+{
+    auto* reply = m_nam.get(makeRequest(url));
+    connect(reply, &QNetworkReply::downloadProgress, ctx, [progress](qint64 a, qint64 b) { progress(a, b); });
+    connect(reply, &QNetworkReply::finished, ctx, [reply, done]() { done(reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray()); });
+    connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+}
+
+Downloads& Downloads::get()
+{
+    static Downloads d;
+    return d;
+}
+
+int Downloads::begin(const QString& title, const QString& status, const std::function<void()>& cancel)
+{
+    Item it;
+    it.id = m_next++;
+    it.title = title;
+    it.status = status;
+    it.cancel = cancel;
+    m_items.prepend(it);
+    emit changed();
+    return it.id;
+}
+
+void Downloads::update(int id, qint64 done, qint64 total, const QString& status)
+{
+    for (auto& it : m_items) {
+        if (it.id != id)
+            continue;
+        if (done >= 0)
+            it.done = done;
+        if (total >= 0)
+            it.total = total;
+        if (!status.isEmpty())
+            it.status = status;
+        emit changed();
+        return;
+    }
+}
+
+void Downloads::finish(int id, bool ok, const QString& message)
+{
+    for (auto& it : m_items) {
+        if (it.id != id || it.state != Running)
+            continue;
+        it.state = ok ? Done : Failed;
+        it.cancel = nullptr;
+        if (ok && it.total > 0)
+            it.done = it.total;
+        it.status = message.isEmpty() ? (ok ? QObject::tr("Listo") : QObject::tr("Fallo")) : message;
+        emit changed();
+        emit finishedItem(it.title, ok, it.status);
+        return;
+    }
+}
+
+void Downloads::setCancel(int id, const std::function<void()>& cancel)
+{
+    for (auto& it : m_items) {
+        if (it.id == id) {
+            it.cancel = cancel;
+            emit changed();
+            return;
+        }
+    }
+}
+
+void Downloads::remove(int id)
+{
+    for (int i = 0; i < m_items.size(); ++i) {
+        if (m_items[i].id == id) {
+            m_items.removeAt(i);
+            emit changed();
+            return;
+        }
+    }
+}
+
+void Downloads::clearFinished()
+{
+    for (int i = int(m_items.size()) - 1; i >= 0; --i) {
+        if (m_items[i].state != Running)
+            m_items.removeAt(i);
+    }
+    emit changed();
+}
+
+int Downloads::runningCount() const
+{
+    int n = 0;
+    for (const auto& it : m_items)
+        n += it.state == Running ? 1 : 0;
+    return n;
+}
+
+// ------------------------------------------------------------ animaciones y desplazamiento
+void fadeIn(QWidget* w, int delayMs)
+{
+    if (!w)
+        return;
+    auto* eff = new QGraphicsOpacityEffect(w);
+    eff->setOpacity(0.0);
+    w->setGraphicsEffect(eff);
+    auto* a = new QPropertyAnimation(eff, "opacity", w);
+    a->setDuration(280);
+    a->setStartValue(0.0);
+    a->setEndValue(1.0);
+    a->setEasingCurve(QEasingCurve::OutCubic);
+    QObject::connect(a, &QPropertyAnimation::finished, w, [w]() { w->setGraphicsEffect(nullptr); });
+    QTimer::singleShot(qMax(0, delayMs), a, [a]() { a->start(QAbstractAnimation::DeleteWhenStopped); });
+}
+
+namespace {
+class SmoothScroll : public QObject {
+   public:
+    explicit SmoothScroll(QScrollArea* area) : QObject(area), m_area(area), m_anim(area->verticalScrollBar(), "value")
+    {
+        m_anim.setDuration(240);
+        m_anim.setEasingCurve(QEasingCurve::OutCubic);
+    }
+
+   protected:
+    bool eventFilter(QObject*, QEvent* e) override
+    {
+        if (e->type() != QEvent::Wheel)
+            return false;
+        auto* we = static_cast<QWheelEvent*>(e);
+        if (we->modifiers() & Qt::ControlModifier)
+            return false;
+        QScrollBar* bar = m_area->verticalScrollBar();
+        const int delta = we->angleDelta().y();
+        if (!bar || bar->maximum() <= bar->minimum() || delta == 0)
+            return false;
+        const int base = m_anim.state() == QAbstractAnimation::Running ? m_target : bar->value();
+        m_target = qBound(bar->minimum(), base - delta, bar->maximum());
+        m_anim.stop();
+        m_anim.setStartValue(bar->value());
+        m_anim.setEndValue(m_target);
+        m_anim.start();
+        return true;
+    }
+
+   private:
+    QScrollArea* m_area;
+    QPropertyAnimation m_anim;
+    int m_target = 0;
+};
+}  // namespace
+
+void installSmoothScroll(QScrollArea* area)
+{
+    if (!area)
+        return;
+    auto* f = new SmoothScroll(area);
+    area->viewport()->installEventFilter(f);
+}
+
+// ------------------------------------------------------------ barra de titulo de Windows
+void tintTitleBar(QWidget* window, const Theme& t)
+{
+#ifdef Q_OS_WIN
+    if (!window || !window->isWindow())
+        return;
+    static HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    if (!dwm)
+        return;
+    using Fn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+    static Fn setAttr = reinterpret_cast<Fn>(GetProcAddress(dwm, "DwmSetWindowAttribute"));
+    if (!setAttr)
+        return;
+    const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+    auto ref = [](const QColor& c) { return DWORD(c.red() | (c.green() << 8) | (c.blue() << 16)); };
+    const QColor bar = t.glass ? QColor("#20264a") : t.bg.darker(112);
+    const BOOL dark = (t.bg.lightness() < 128 || t.glass) ? TRUE : FALSE;
+    const DWORD cap = ref(bar), txt = ref(t.text), border = ref(bar);
+    setAttr(hwnd, 20, &dark, sizeof(dark));   // modo oscuro inmersivo
+    setAttr(hwnd, 35, &cap, sizeof(cap));     // color de la barra de titulo (Windows 11)
+    setAttr(hwnd, 36, &txt, sizeof(txt));     // color del texto
+    setAttr(hwnd, 34, &border, sizeof(border));  // color del borde
+#else
+    Q_UNUSED(window);
+    Q_UNUSED(t);
+#endif
+}
+
+// ------------------------------------------------------------ render 3D de skins (sin OpenGL)
+QPixmap skinRender(const QImage& texIn, bool slim, int outW, int outH, double yawDeg, double pitchDeg)
+{
+    QImage t = texIn.convertToFormat(QImage::Format_ARGB32);
+    if (t.size() != QSize(64, 64)) {  // skins antiguas 64x32: se completan las extremidades izquierdas
+        QImage big(64, 64, QImage::Format_ARGB32);
+        big.fill(Qt::transparent);
+        QPainter bp(&big);
+        bp.drawImage(0, 0, t);
+        if (t.height() == 32) {
+            auto mir = [&](int sx, int sy, int w, int h, int dx, int dy) { bp.drawImage(QPoint(dx, dy), t.copy(sx, sy, w, h).mirrored(true, false)); };
+            auto limb = [&](int ox, int oy, int nx, int ny) {
+                mir(ox + 4, oy, 4, 4, nx + 4, ny);
+                mir(ox + 8, oy, 4, 4, nx + 8, ny);
+                mir(ox + 8, oy + 4, 4, 12, nx, ny + 4);
+                mir(ox + 4, oy + 4, 4, 12, nx + 4, ny + 4);
+                mir(ox, oy + 4, 4, 12, nx + 8, ny + 4);
+                mir(ox + 12, oy + 4, 4, 12, nx + 12, ny + 4);
+            };
+            limb(0, 16, 16, 48);
+            limb(40, 16, 32, 48);
+        }
+        bp.end();
+        t = big;
+    }
+
+    struct Box {
+        double cx, cy, cz, w, h, d, grow;
+        int u, v;
+    };
+    const double a = slim ? 3.0 : 4.0;
+    const Box boxes[] = {
+        { 0, 18, 0, 8, 12, 4, 0.0, 16, 16 },                  // torso
+        { -(4 + a / 2), 18, 0, a, 12, 4, 0.0, 40, 16 },       // brazo derecho
+        { 4 + a / 2, 18, 0, a, 12, 4, 0.0, 32, 48 },          // brazo izquierdo
+        { -2, 6, 0, 4, 12, 4, 0.0, 0, 16 },                   // pierna derecha
+        { 2, 6, 0, 4, 12, 4, 0.0, 16, 48 },                   // pierna izquierda
+        { 0, 28, 0, 8, 8, 8, 0.0, 0, 0 },                     // cabeza
+        { 0, 18, 0, 8, 12, 4, 0.25, 16, 32 },                 // chaqueta
+        { -(4 + a / 2), 18, 0, a, 12, 4, 0.25, 40, 32 },      // manga derecha
+        { 4 + a / 2, 18, 0, a, 12, 4, 0.25, 48, 48 },         // manga izquierda
+        { -2, 6, 0, 4, 12, 4, 0.25, 0, 32 },                  // pantalon derecho
+        { 2, 6, 0, 4, 12, 4, 0.25, 0, 48 },                   // pantalon izquierdo
+        { 0, 28, 0, 8, 8, 8, 0.5, 32, 0 },                    // sombrero
+    };
+
+    const double th = qDegreesToRadians(yawDeg), ph = qDegreesToRadians(pitchDeg);
+    const double cy = std::cos(th), sy = std::sin(th), cp = std::cos(ph), sp = std::sin(ph);
+    struct V3 {
+        double x, y, z;
+    };
+    auto rot = [&](V3 v) {  // yaw (eje Y) y luego inclinacion (eje X)
+        const double x1 = v.x * cy + v.z * sy, z1 = -v.x * sy + v.z * cy;
+        return V3{ x1, v.y * cp - z1 * sp, v.y * sp + z1 * cp };
+    };
+
+    struct Face {
+        QPointF p0, p1, p2, p3;  // esquina sup. izq., sup. der., inf. izq. e inf. der. ya proyectadas (sin escala)
+        QRect src;
+        double depth;
+        double shade;
+    };
+    QList<Face> faces;
+    int order = 0;
+    for (const Box& b : boxes) {
+        const double hx = b.w / 2 + b.grow, hy = b.h / 2 + b.grow, hz = b.d / 2 + b.grow;
+        const int w = int(b.w), h = int(b.h), d = int(b.d), u = b.u, v = b.v;
+        struct Def {
+            V3 tl, tr, bl, n;
+            QRect src;
+        };
+        const Def defs[] = {
+            { { -hx, hy, hz }, { hx, hy, hz }, { -hx, -hy, hz }, { 0, 0, 1 }, QRect(u + d, v + d, w, h) },            // frente
+            { { hx, hy, -hz }, { -hx, hy, -hz }, { hx, -hy, -hz }, { 0, 0, -1 }, QRect(u + 2 * d + w, v + d, w, h) },  // espalda
+            { { -hx, hy, -hz }, { -hx, hy, hz }, { -hx, -hy, -hz }, { -1, 0, 0 }, QRect(u, v + d, d, h) },            // lado derecho
+            { { hx, hy, hz }, { hx, hy, -hz }, { hx, -hy, hz }, { 1, 0, 0 }, QRect(u + d + w, v + d, d, h) },         // lado izquierdo
+            { { -hx, hy, -hz }, { hx, hy, -hz }, { -hx, hy, hz }, { 0, 1, 0 }, QRect(u + d, v, w, d) },               // arriba
+        };
+        for (const Def& f : defs) {
+            const V3 n = rot(f.n);
+            if (n.z <= 0.001)
+                continue;
+            auto place = [&](const V3& p) {
+                const V3 r = rot({ b.cx + p.x, b.cy + p.y, b.cz + p.z });
+                return V3{ r.x, r.y, r.z };
+            };
+            const V3 a0 = place(f.tl), a1 = place(f.tr), a2 = place(f.bl);
+            Face fc;
+            fc.p0 = QPointF(a0.x, a0.y);
+            fc.p1 = QPointF(a1.x, a1.y);
+            fc.p2 = QPointF(a2.x, a2.y);
+            fc.p3 = QPointF(a1.x + a2.x - a0.x, a1.y + a2.y - a0.y);
+            fc.src = f.src;
+            fc.depth = (a0.z + a1.z + a2.z) / 3.0 + (b.grow > 0 ? 0.02 : 0.0) + order * 1e-6;
+            fc.shade = qBound(0.0, 1.0 - n.z, 1.0);
+            faces.append(fc);
+        }
+        ++order;
+    }
+    std::sort(faces.begin(), faces.end(), [](const Face& l, const Face& r) { return l.depth < r.depth; });
+
+    const int S = 4;  // se dibuja 4 veces mas grande y luego se reduce suavemente
+    const int W = qMax(8, outW) * S, H = qMax(8, outH) * S;
+    QImage canvas(W, H, QImage::Format_ARGB32_Premultiplied);
+    canvas.fill(Qt::transparent);
+    QPainter p(&canvas);
+    p.setRenderHint(QPainter::SmoothPixmapTransform, false);
+    const double unit = qMin(H / 37.0, W / 21.0);
+    const V3 mid = rot({ 0, 16, 0 });
+    auto toScreen = [&](const QPointF& q) { return QPointF(W / 2.0 + (q.x() - mid.x) * unit, H / 2.0 - (q.y() - mid.y) * unit); };
+    for (const Face& f : faces) {
+        const QPointF P0 = toScreen(f.p0), P1 = toScreen(f.p1), P2 = toScreen(f.p2), P3 = toScreen(f.p3);
+        const double sw = f.src.width(), sh = f.src.height();
+        const double m11 = (P1.x() - P0.x()) / sw, m12 = (P1.y() - P0.y()) / sw;
+        const double m21 = (P2.x() - P0.x()) / sh, m22 = (P2.y() - P0.y()) / sh;
+        const double dx = P0.x() - m11 * f.src.x() - m21 * f.src.y();
+        const double dy = P0.y() - m12 * f.src.x() - m22 * f.src.y();
+        p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        p.setTransform(QTransform(m11, m12, m21, m22, dx, dy));
+        p.drawImage(QPointF(f.src.x(), f.src.y()), t, QRectF(f.src));
+        p.resetTransform();
+        if (f.shade > 0.02) {  // caras laterales algo mas oscuras para dar volumen
+            p.setCompositionMode(QPainter::CompositionMode_SourceAtop);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(0, 0, 0, int(90 * f.shade)));
+            p.drawPolygon(QPolygonF({ P0, P1, P3, P2 }));
+        }
+    }
+    p.end();
+    return QPixmap::fromImage(canvas.scaled(qMax(8, outW), qMax(8, outH), Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
 }
 
 }  // namespace Sagiri
