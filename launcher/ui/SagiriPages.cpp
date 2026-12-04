@@ -694,6 +694,37 @@ SkinsPage::SkinsPage(QWidget* parent) : QWidget(parent)
     drag->setAlignment(Qt::AlignCenter);
     drag->setStyleSheet("color:#9aa7c7;");
     left->addWidget(drag);
+    auto* style = new QWidget(this);
+    auto* sv = new QVBoxLayout(style);
+    sv->setContentsMargins(0, 4, 0, 4);
+    sv->setSpacing(6);
+    auto* armRow = new QHBoxLayout();
+    armRow->addWidget(new QLabel(tr("Brazos:"), style));
+    m_wideBtn = new QPushButton(tr("Ancho (Steve)"), style);
+    m_slimBtn = new QPushButton(tr("Delgado (Alex)"), style);
+    for (auto* b : { m_wideBtn, m_slimBtn }) {
+        b->setCheckable(true);
+        b->setAutoExclusive(true);
+        b->setProperty("seg", true);
+        b->setCursor(Qt::PointingHandCursor);
+        armRow->addWidget(b);
+    }
+    connect(m_wideBtn, &QPushButton::clicked, this, [this]() { setModelForSelected(false); });
+    connect(m_slimBtn, &QPushButton::clicked, this, [this]() { setModelForSelected(true); });
+    sv->addLayout(armRow);
+    sv->addWidget(new QLabel(tr("Capa:"), style));
+    auto* capeHost = new QWidget();
+    m_capeRow = new QHBoxLayout(capeHost);
+    m_capeRow->setContentsMargins(0, 0, 0, 0);
+    m_capeRow->setSpacing(8);
+    auto* capeScroll = new QScrollArea(style);
+    capeScroll->setWidget(capeHost);
+    capeScroll->setWidgetResizable(true);
+    capeScroll->setFrameShape(QFrame::NoFrame);
+    capeScroll->setFixedHeight(106);
+    capeScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    sv->addWidget(capeScroll);
+    left->addWidget(style);
     m_applyRow = new QWidget(this);
     auto* ar = new QHBoxLayout(m_applyRow);
     ar->setContentsMargins(0, 0, 0, 0);
@@ -766,6 +797,7 @@ void SkinsPage::reload()
         m_current = m_selected;
     }
     m_tag->setText(m_acct->profileName());
+    loadCapes();
     recordCurrent();
     rebuild();
     rebuildHistory();
@@ -817,7 +849,7 @@ void SkinsPage::rebuild()
         c->setObjectName("card");
         c->setFixedSize(200, 340);
         if (selected)
-            c->setStyleSheet("#card{border:2px solid #ffffff;}");
+            c->setGlassRim(true);
         auto* v = new QVBoxLayout(c);
         v->setContentsMargins(10, 12, 10, 12);
         auto* img = new QLabel(c);
@@ -839,10 +871,11 @@ void SkinsPage::rebuild()
             pm.fill(Qt::transparent);
             QPainter p(&pm);
             p.setRenderHint(QPainter::Antialiasing);
-            p.setBrush(Qt::white);
+            p.setBrush(QColor(255, 255, 255, 46));
             p.setPen(Qt::NoPen);
-            p.drawEllipse(1, 1, 26, 26);
-            p.setPen(QPen(QColor("#111111"), 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.drawEllipse(QRectF(1, 1, 26, 26));
+            Sagiri::paintGlassRim(p, QRectF(0, 0, 28, 28), 14, 1.3);
+            p.setPen(QPen(QColor(255, 255, 255, 245), 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             p.drawPolyline(QPolygonF({ QPointF(8, 14), QPointF(12.5, 18.5), QPointF(20, 9) }));
             p.end();
             ck->setPixmap(pm);
@@ -873,22 +906,146 @@ void SkinsPage::rebuild()
 
 void SkinsPage::updateControls()
 {
-    const bool previewing = !m_selected.isEmpty() && m_selected != m_current;
+    const bool previewing = (!m_selected.isEmpty() && m_selected != m_current) || m_dirty;
     m_pill->setVisible(previewing);
     m_applyRow->setVisible(previewing);
 }
 
 void SkinsPage::select(const QString& key)
 {
+    if (key != m_selected)
+        m_dirty = false;
     m_selected = key;
     updateControls();
     auto* skin = m_list ? m_list->skin(key) : nullptr;
     if (!skin)
         return;
+    m_wideBtn->setChecked(skin->getModel() != SkinModel::SLIM);
+    m_slimBtn->setChecked(skin->getModel() == SkinModel::SLIM);
+    rebuildCapes();
+    if (m_preview) {
+        m_preview->updateCape(m_capes.value(skin->getCapeId()));
+        m_preview->updateScene(skin);
+    }
+    else if (m_previewLabel)
+        m_previewLabel->setPixmap(Sagiri::skinRender(skin->getTexture(), skin->getModel() == SkinModel::SLIM, 300, 420));
+}
+
+// ---------------------------------------------------------------- capa y modelo (Steve / Alex)
+static QPixmap capeFront(const QImage& img)
+{
+    if (img.isNull())
+        return QPixmap();
+    int f = 1;
+    if (img.width() % 64 == 0)
+        f = img.width() / 64;
+    else if (img.width() % 46 == 0)
+        f = img.width() / 46;
+    const QImage front = img.copy(f, f, 10 * f, 16 * f);
+    return QPixmap::fromImage(front.scaled(40, 64, Qt::IgnoreAspectRatio, Qt::FastTransformation));
+}
+
+void SkinsPage::loadCapes()
+{
+    m_capes.clear();
+    m_capeNames.clear();
+    if (m_acct && m_list) {
+        const QString dir = QDir(m_list->getDir()).filePath("capes");
+        QDir().mkpath(dir);
+        for (const auto& cape : m_acct->accountData()->minecraftProfile.capes) {
+            m_capeNames[cape.id] = cape.alias;
+            QImage img;
+            const QString path = QDir(dir).filePath(cape.id + ".png");
+            if (!cape.data.isEmpty() && img.loadFromData(cape.data, "PNG"))
+                img.save(path);
+            else if (QFileInfo::exists(path))
+                img.load(path);
+            if (!img.isNull()) {
+                m_capes[cape.id] = img;
+                continue;
+            }
+            if (!cape.url.isEmpty()) {
+                const QString id = cape.id;
+                Sagiri::Http::get().bytes(QUrl(cape.url), this, [this, id, path](const QByteArray& b) {
+                    QImage im;
+                    if (!b.isEmpty() && im.loadFromData(b)) {
+                        im.save(path);
+                        m_capes[id] = im;
+                        rebuildCapes();
+                    }
+                });
+            }
+        }
+    }
+    rebuildCapes();
+}
+
+void SkinsPage::rebuildCapes()
+{
+    if (!m_capeRow)
+        return;
+    Sagiri::clearLayout(m_capeRow);
+    auto* skin = m_list ? m_list->skin(m_selected) : nullptr;
+    const QString cur = skin ? skin->getCapeId() : QString();
+    auto addBtn = [&](const QString& id, const QPixmap& pm, const QString& tip) {
+        auto* b = new QPushButton();
+        b->setCheckable(true);
+        b->setChecked(id == cur);
+        b->setToolTip(tip);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setFixedSize(58, 78);
+        b->setStyleSheet("QPushButton{padding:0;font-size:10px;border:1px solid rgba(255,255,255,0.14);border-radius:12px;}"
+                         "QPushButton:checked{border:2px solid rgba(255,255,255,0.9);background:rgba(255,255,255,0.12);}");
+        if (!pm.isNull()) {
+            b->setIcon(QIcon(pm));
+            b->setIconSize(QSize(40, 64));
+        } else {
+            b->setText(tr("Sin capa"));
+        }
+        connect(b, &QPushButton::clicked, this, [this, id]() { setCapeForSelected(id); });
+        m_capeRow->addWidget(b);
+    };
+    addBtn(QString(), QPixmap(), tr("Sin capa"));
+    for (auto it = m_capes.constBegin(); it != m_capes.constEnd(); ++it)
+        addBtn(it.key(), capeFront(it.value()), m_capeNames.value(it.key()));
+    m_capeRow->addStretch(1);
+}
+
+void SkinsPage::setCapeForSelected(const QString& id)
+{
+    auto* skin = m_list ? m_list->skin(m_selected) : nullptr;
+    if (!skin) {
+        emit toast(tr("Elige primero una skin."));
+        rebuildCapes();
+        return;
+    }
+    skin->setCapeId(id);
+    m_list->save();
+    m_dirty = true;
+    if (m_preview) {
+        m_preview->updateCape(m_capes.value(id));
+        m_preview->updateScene(skin);
+    }
+    updateControls();
+    rebuildCapes();
+}
+
+void SkinsPage::setModelForSelected(bool slim)
+{
+    auto* skin = m_list ? m_list->skin(m_selected) : nullptr;
+    if (!skin) {
+        emit toast(tr("Elige primero una skin."));
+        return;
+    }
+    skin->setModel(slim ? SkinModel::SLIM : SkinModel::CLASSIC);
+    m_list->save();
+    m_dirty = true;
     if (m_preview)
         m_preview->updateScene(skin);
     else if (m_previewLabel)
-        m_previewLabel->setPixmap(Sagiri::skinRender(skin->getTexture(), skin->getModel() == SkinModel::SLIM, 300, 420));
+        m_previewLabel->setPixmap(Sagiri::skinRender(skin->getTexture(), slim, 300, 420));
+    updateControls();
+    rebuild();
 }
 
 void SkinsPage::addFile(const QString& file)
@@ -938,12 +1095,25 @@ void SkinsPage::editSelected()
     name.replace(QRegularExpression("[\\\\/:*?\"<>|]"), "_");
     if (name.isEmpty())
         name = skin->name() + " editada";
+    const QString capeId = skin->getCapeId();  // se guarda antes: la lista puede moverse en memoria al instalar
     const QString msg = m_list->installSkin(file, name + ".png");
     if (!msg.isEmpty()) {
         emit toast(msg);
         return;
     }
+    for (int r = 0; r < m_list->rowCount(); ++r) {  // la skin nueva conserva el modelo elegido en el editor y la capa
+        const QString key = m_list->data(m_list->index(r), Qt::UserRole).toString();
+        auto* ns = m_list->skin(key);
+        if (ns && ns->name() == name) {
+            ns->setModel(dlg.slim() ? SkinModel::SLIM : SkinModel::CLASSIC);
+            ns->setCapeId(capeId);
+            m_list->save();
+            m_selected = key;
+            break;
+        }
+    }
     rebuild();
+    select(m_selected);
 }
 
 void SkinsPage::removeSelected()
@@ -988,6 +1158,7 @@ void SkinsPage::apply()
         if (auto* sk = m_list ? m_list->skin(key) : nullptr)
             sk->setURL(m_acct->accountData()->minecraftProfile.skin.url);
         m_current = key;
+        m_dirty = false;
         updateControls();
         rebuild();
         recordCurrent();
@@ -1042,7 +1213,7 @@ void SkinsPage::rebuildHistory()
         const QImage img(path);
         if (img.isNull())
             continue;
-        auto* c = new QFrame(m_histHost);
+        auto* c = new Sagiri::GlassFrame(m_histHost);
         c->setObjectName("card");
         c->setFixedSize(200, 330);
         auto* v = new QVBoxLayout(c);
@@ -1161,7 +1332,7 @@ void DownloadsPage::sync()
         alive.insert(it.id);
         Row r = m_rows.value(it.id);
         if (!r.frame) {
-            r.frame = new QFrame();
+            r.frame = new Sagiri::GlassFrame();
             r.frame->setObjectName("card");
             auto* h = new QHBoxLayout(r.frame);
             h->setContentsMargins(16, 14, 16, 14);

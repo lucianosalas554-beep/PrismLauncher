@@ -87,6 +87,7 @@ class SkinEditorDialog : public QDialog, public SkinProvider {
 
     QImage image() const;
     QString skinName() const;
+    bool slim() const { return m_model.getModel() == SkinModel::SLIM; }
 
     SkinModel* getSelectedSkin() override { return &m_model; }
     QHash<QString, QImage> capes() override { return {}; }

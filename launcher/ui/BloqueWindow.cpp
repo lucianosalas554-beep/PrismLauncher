@@ -2,6 +2,7 @@
 #include "BloqueWindow.h"
 
 #include <QAbstractButton>
+#include <QDoubleSpinBox>
 #include <QApplication>
 #include <QDialog>
 #include <QGuiApplication>
@@ -47,9 +48,11 @@
 #include <QVBoxLayout>
 #include <QXmlStreamReader>
 #include <algorithm>
+#include <cmath>
 #include <functional>
 
 #include "Application.h"
+#include "HardwareInfo.h"
 #include "BaseInstance.h"
 #include "InstanceImportTask.h"
 #include "InstanceList.h"
@@ -393,7 +396,7 @@ QString agoText(const QString& iso)
 // Fila de resultado estilo Modrinth: icono grande, titulo y autor, descripcion, etiquetas y estadisticas a la derecha.
 QFrame* discoverRow(QWidget* parent, const QJsonObject& h, const QString& btnText, const std::function<void()>& fn)
 {
-    auto* f = new QFrame(parent);
+    auto* f = new Sagiri::GlassFrame(parent);
     f->setObjectName("card");
     auto* row = new QHBoxLayout(f);
     row->setContentsMargins(14, 12, 16, 12);
@@ -500,7 +503,7 @@ void BloqueWindow::toast(const QString& text)
 {
     Sagiri::playSound(text.startsWith("No ") || text.startsWith("Error") ? "err" : "note");
     const Sagiri::Theme t = Sagiri::Config::get().theme();
-    auto* l = new QLabel(text, centralWidget());
+    auto* l = new Sagiri::GlassLabel(text, centralWidget());
     l->setStyleSheet(QString("background:%1;color:%2;border:1px solid %3;border-radius:14px;padding:10px 18px;font-weight:600;")
                          .arg(t.bg.darker(112).name(), t.text.name(), t.accent.name()));
     l->adjustSize();
@@ -995,18 +998,37 @@ QWidget* BloqueWindow::makeSettings()
     auto* jl = new QGridLayout(ja);
     jl->setAlignment(Qt::AlignTop);
     auto settings = APPLICATION->settings();
-    auto* minMem = new QSpinBox(ja);
-    minMem->setRange(256, 65536);
-    minMem->setSingleStep(256);
-    minMem->setSuffix(" MB");
-    minMem->setValue(settings->get("MinMemAlloc").toInt());
-    connect(minMem, &QSpinBox::valueChanged, this, [](int val) { APPLICATION->settings()->set("MinMemAlloc", val); });
-    auto* maxMem = new QSpinBox(ja);
-    maxMem->setRange(512, 65536);
-    maxMem->setSingleStep(256);
-    maxMem->setSuffix(" MB");
-    maxMem->setValue(settings->get("MaxMemAlloc").toInt());
-    connect(maxMem, &QSpinBox::valueChanged, this, [](int val) { APPLICATION->settings()->set("MaxMemAlloc", val); });
+    // La memoria se muestra en GB (Prism la guarda en MB: se convierte al guardar).
+    const double totalGb = qMax(4.0, double(HardwareInfo::totalRamMiB()) / 1024.0);
+    const double maxGb = std::floor(totalGb * 2.0) / 2.0;
+    auto memRow = [&](const QString& key, double lowGb) {
+        auto* box = new QWidget(ja);
+        auto* h = new QHBoxLayout(box);
+        h->setContentsMargins(0, 0, 0, 0);
+        auto* slider = new QSlider(Qt::Horizontal, box);
+        slider->setRange(int(lowGb * 2), int(maxGb * 2));
+        auto* spin = new QDoubleSpinBox(box);
+        spin->setDecimals(1);
+        spin->setSingleStep(0.5);
+        spin->setSuffix(" GB");
+        spin->setRange(lowGb, maxGb);
+        spin->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        spin->setFixedWidth(110);
+        const double cur = qBound(lowGb, double(settings->get(key).toInt()) / 1024.0, maxGb);
+        spin->setValue(cur);
+        slider->setValue(int(std::round(cur * 2.0)));
+        connect(slider, &QSlider::valueChanged, spin, [spin](int v) { spin->setValue(v / 2.0); });
+        connect(spin, &QDoubleSpinBox::valueChanged, slider, [slider](double v) { slider->setValue(int(std::round(v * 2.0))); });
+        connect(spin, &QDoubleSpinBox::valueChanged, this, [key](double v) { APPLICATION->settings()->set(key, int(std::round(v * 1024.0))); });
+        h->addWidget(slider, 1);
+        h->addWidget(spin);
+        return box;
+    };
+    auto* minMem = memRow("MinMemAlloc", 0.5);
+    auto* maxMem = memRow("MaxMemAlloc", 1.0);
+    auto* ramInfo = new QLabel(tr("Tu PC tiene %1 GB de RAM. Con 4 a 8 GB de memoria maxima Minecraft con mods suele ir bien.").arg(QString::number(totalGb, 'f', 1)), ja);
+    ramInfo->setWordWrap(true);
+    ramInfo->setStyleSheet("color:#9aa7c7;");
     auto* javaPath = new QLineEdit(settings->get("JavaPath").toString(), ja);
     javaPath->setPlaceholderText(tr("vacio = automatico"));
     connect(javaPath, &QLineEdit::editingFinished, this, [javaPath]() { APPLICATION->settings()->set("JavaPath", javaPath->text()); });
@@ -1022,12 +1044,13 @@ QWidget* BloqueWindow::makeSettings()
     jl->addWidget(minMem, 0, 1);
     jl->addWidget(new QLabel(tr("Memoria maxima"), ja), 1, 0);
     jl->addWidget(maxMem, 1, 1);
-    jl->addWidget(new QLabel(tr("Ruta de Java"), ja), 2, 0);
-    jl->addWidget(javaPath, 2, 1);
-    jl->addWidget(new QLabel(tr("Argumentos de Java"), ja), 3, 0);
-    jl->addWidget(jvm, 3, 1);
-    jl->addWidget(console, 4, 0, 1, 2);
-    jl->addWidget(closeAfter, 5, 0, 1, 2);
+    jl->addWidget(ramInfo, 2, 1);
+    jl->addWidget(new QLabel(tr("Ruta de Java"), ja), 3, 0);
+    jl->addWidget(javaPath, 3, 1);
+    jl->addWidget(new QLabel(tr("Argumentos de Java"), ja), 4, 0);
+    jl->addWidget(jvm, 4, 1);
+    jl->addWidget(console, 5, 0, 1, 2);
+    jl->addWidget(closeAfter, 6, 0, 1, 2);
     jl->setColumnStretch(1, 1);
     addSection(ja, tr("Java y juego"), "gear");
 
@@ -1111,7 +1134,7 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     m_dlBtn->setCursor(Qt::PointingHandCursor);
     connect(m_dlBtn, &QPushButton::clicked, this, [this]() { go(PageDownloads); });
     th->addWidget(m_dlBtn);
-    m_status = new QLabel(top);
+    m_status = new Sagiri::GlassLabel(top);
     m_status->setStyleSheet("background:rgba(255,255,255,0.07);border-radius:14px;padding:6px 14px;");
     th->addWidget(m_status);
     rv->addWidget(top);
@@ -1131,7 +1154,7 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     m_rail = new QButtonGroup(this);
     m_rail->setExclusive(false);
     auto railBtn = [this, rail](const char* iconName, const QString& tip, int id) {
-        auto* b = new QPushButton(rail);
+        auto* b = new Sagiri::RailButton(rail);
         b->setProperty("rail", true);
         b->setCheckable(true);
         b->setCursor(Qt::PointingHandCursor);

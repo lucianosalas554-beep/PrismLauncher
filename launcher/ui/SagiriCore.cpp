@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "SagiriCore.h"
 
+#include <QLinearGradient>
+#include <QEnterEvent>
 #include <QGraphicsOpacityEffect>
 #include <QMainWindow>
 #include <QDialog>
@@ -193,17 +195,17 @@ QPushButton[nav="true"] { text-align:left; background:transparent; border:0; col
 QPushButton[nav="true"]:hover { background:@PANEL2; color:@TEXT; }
 QPushButton[nav="true"]:checked { background:@ACCENTA; color:@TEXT; }
 QPushButton[seg="true"]:checked { background:@ACCENT; color:@ONACC; border:0; }
-QLineEdit, QSpinBox, QComboBox, QPlainTextEdit { background:@INPUT; color:@TEXT; border:1px solid @LINE; border-radius:@Rpx; padding:8px 12px; selection-background-color:@ACCENT; selection-color:@ONACC; }
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit { background:@INPUT; color:@TEXT; border:1px solid @LINE; border-radius:@Rpx; padding:8px 12px; selection-background-color:@ACCENT; selection-color:@ONACC; }
 QMainWindow { background:@SOLID; }
 QMainWindow#bloque { background:transparent; }
 QDialog, QMessageBox { background:@SOLID; }
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus { border:1px solid @ACCENT; }
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus { border:1px solid @ACCENT; }
 QComboBox { padding-right:34px; }
 QComboBox::drop-down { subcontrol-origin:padding; subcontrol-position:center right; width:30px; border:0; background:transparent; }
 QComboBox::down-arrow { image:url(@ARROWD); width:12px; height:12px; }
 QComboBox QAbstractItemView { background:@SOLID; color:@TEXT; selection-background-color:@ACCENTA; selection-color:@TEXT; border:1px solid @LINE; border-radius:@Rpx; outline:0; padding:4px; }
 QComboBox QAbstractItemView::item { padding:6px 10px; min-height:22px; border-radius:6px; }
-QSpinBox::up-button, QSpinBox::down-button { width:0; border:0; }
+QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button { width:0; border:0; }
 QMenu { background:@SOLID; color:@TEXT; border:1px solid @LINE; border-radius:@Rpx; padding:6px; }
 QMenu::item { padding:8px 30px 8px 12px; border-radius:8px; margin:1px 0; background:transparent; }
 QMenu::item:selected { background:@ACCENTA; color:@TEXT; }
@@ -844,8 +846,88 @@ void tintTitleBar(QWidget* window, const Theme& t)
 #endif
 }
 
+// ------------------------------------------------------------ cristal liquido (iOS 26)
+void paintGlassRim(QPainter& p, const QRectF& r, qreal radius, qreal s)
+{
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+    const QRectF rr = r.adjusted(1, 1, -1, -1);
+    const auto al = [s](int a) { return qBound(0, int(a * s), 255); };
+    // relleno translucido con mas luz arriba
+    QLinearGradient fill(rr.topLeft(), rr.bottomLeft());
+    fill.setColorAt(0.0, QColor(255, 255, 255, al(34)));
+    fill.setColorAt(0.45, QColor(255, 255, 255, al(7)));
+    fill.setColorAt(1.0, QColor(255, 255, 255, al(16)));
+    p.setPen(Qt::NoPen);
+    p.setBrush(fill);
+    p.drawRoundedRect(rr, radius, radius);
+    // reborde: brilla en esquinas opuestas y casi desaparece en el medio
+    QLinearGradient rim(rr.topLeft(), rr.bottomRight());
+    rim.setColorAt(0.0, QColor(255, 255, 255, al(235)));
+    rim.setColorAt(0.28, QColor(255, 255, 255, al(70)));
+    rim.setColorAt(0.5, QColor(255, 255, 255, al(26)));
+    rim.setColorAt(0.72, QColor(255, 255, 255, al(70)));
+    rim.setColorAt(1.0, QColor(255, 255, 255, al(205)));
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(QBrush(rim), 1.6));
+    p.drawRoundedRect(rr, radius, radius);
+    // segundo borde interior muy suave: da grosor al cristal
+    const qreal in = 2.4;
+    p.setPen(QPen(QColor(255, 255, 255, al(24)), 1.0));
+    p.drawRoundedRect(rr.adjusted(in, in, -in, -in), qMax<qreal>(0, radius - in), qMax<qreal>(0, radius - in));
+    // brillo especular en la parte de arriba
+    const QRectF top(rr.left() + radius * 0.7, rr.top() + 1.6, qMax<qreal>(2, rr.width() - radius * 1.4), qMin<qreal>(rr.height() * 0.16, 12.0));
+    QLinearGradient hg(top.topLeft(), top.bottomLeft());
+    hg.setColorAt(0.0, QColor(255, 255, 255, al(58)));
+    hg.setColorAt(1.0, QColor(255, 255, 255, 0));
+    p.setPen(Qt::NoPen);
+    p.setBrush(hg);
+    p.drawRoundedRect(top, top.height() / 2, top.height() / 2);
+    p.restore();
+}
+
+void GlassFrame::paintEvent(QPaintEvent* e)
+{
+    QFrame::paintEvent(e);
+    if (!m_rim && !(m_hover && m_hoverEnabled))
+        return;
+    QPainter p(this);
+    const QVariant rv = property("rimRadius");
+    paintGlassRim(p, QRectF(rect()), rv.isValid() ? rv.toDouble() : 16.0, m_rim ? 1.0 : 0.6);
+}
+
+void GlassFrame::enterEvent(QEnterEvent* e)
+{
+    m_hover = true;
+    update();
+    QFrame::enterEvent(e);
+}
+
+void GlassFrame::leaveEvent(QEvent* e)
+{
+    m_hover = false;
+    update();
+    QFrame::leaveEvent(e);
+}
+
+void RailButton::paintEvent(QPaintEvent* e)
+{
+    QPushButton::paintEvent(e);
+    if (isChecked()) {
+        QPainter p(this);
+        paintGlassRim(p, QRectF(rect()), 12.0, 0.9);
+    }
+}
+
+void GlassLabel::paintEvent(QPaintEvent* e)
+{
+    QLabel::paintEvent(e);
+    QPainter p(this);
+    paintGlassRim(p, QRectF(rect()), qMin<qreal>(14.0, height() / 2.0), 0.8);
+}
+
 // ------------------------------------------------------------ render 3D de skins (sin OpenGL)
-QPixmap skinRender(const QImage& texIn, bool slim, int outW, int outH, double yawDeg, double pitchDeg)
+QPixmap skinRender(const QImage& texIn, bool slim, int outW, int outH, double yawDeg, double pitchDeg, bool posed)
 {
     QImage t = texIn.convertToFormat(QImage::Format_ARGB32);
     if (t.size() != QSize(64, 64)) {  // skins antiguas 64x32: se completan las extremidades izquierdas
@@ -870,38 +952,53 @@ QPixmap skinRender(const QImage& texIn, bool slim, int outW, int outH, double ya
         t = big;
     }
 
+    // Cada pieza lleva su punto de giro y su rotacion: asi se logra la pose (cabeza girada, brazos y piernas algo abiertos).
     struct Box {
         double cx, cy, cz, w, h, d, grow;
         int u, v;
+        double px, py, pz, rx, ry, rz;
     };
     const double a = slim ? 3.0 : 4.0;
+    const double headYaw = posed ? 20.0 : 0.0, armRoll = posed ? 9.0 : 0.0, legRoll = posed ? 5.0 : 0.0;
+    const double shR = -(4 + a / 2), shL = 4 + a / 2;
     const Box boxes[] = {
-        { 0, 18, 0, 8, 12, 4, 0.0, 16, 16 },                  // torso
-        { -(4 + a / 2), 18, 0, a, 12, 4, 0.0, 40, 16 },       // brazo derecho
-        { 4 + a / 2, 18, 0, a, 12, 4, 0.0, 32, 48 },          // brazo izquierdo
-        { -2, 6, 0, 4, 12, 4, 0.0, 0, 16 },                   // pierna derecha
-        { 2, 6, 0, 4, 12, 4, 0.0, 16, 48 },                   // pierna izquierda
-        { 0, 28, 0, 8, 8, 8, 0.0, 0, 0 },                     // cabeza
-        { 0, 18, 0, 8, 12, 4, 0.25, 16, 32 },                 // chaqueta
-        { -(4 + a / 2), 18, 0, a, 12, 4, 0.25, 40, 32 },      // manga derecha
-        { 4 + a / 2, 18, 0, a, 12, 4, 0.25, 48, 48 },         // manga izquierda
-        { -2, 6, 0, 4, 12, 4, 0.25, 0, 32 },                  // pantalon derecho
-        { 2, 6, 0, 4, 12, 4, 0.25, 0, 48 },                   // pantalon izquierdo
-        { 0, 28, 0, 8, 8, 8, 0.5, 32, 0 },                    // sombrero
+        { 0, 18, 0, 8, 12, 4, 0.0, 16, 16, 0, 0, 0, 0, 0, 0 },                      // torso
+        { shR, 18, 0, a, 12, 4, 0.0, 40, 16, shR, 24, 0, 0, 0, -armRoll },           // brazo derecho
+        { shL, 18, 0, a, 12, 4, 0.0, 32, 48, shL, 24, 0, 0, 0, armRoll },            // brazo izquierdo
+        { -2, 6, 0, 4, 12, 4, 0.0, 0, 16, -2, 12, 0, 0, 0, -legRoll },               // pierna derecha
+        { 2, 6, 0, 4, 12, 4, 0.0, 16, 48, 2, 12, 0, 0, 0, legRoll },                 // pierna izquierda
+        { 0, 28, 0, 8, 8, 8, 0.0, 0, 0, 0, 24, 0, 0, headYaw, 0 },                   // cabeza
+        { 0, 18, 0, 8, 12, 4, 0.25, 16, 32, 0, 0, 0, 0, 0, 0 },                      // chaqueta
+        { shR, 18, 0, a, 12, 4, 0.25, 40, 32, shR, 24, 0, 0, 0, -armRoll },          // manga derecha
+        { shL, 18, 0, a, 12, 4, 0.25, 48, 48, shL, 24, 0, 0, 0, armRoll },           // manga izquierda
+        { -2, 6, 0, 4, 12, 4, 0.25, 0, 32, -2, 12, 0, 0, 0, -legRoll },              // pantalon derecho
+        { 2, 6, 0, 4, 12, 4, 0.25, 0, 48, 2, 12, 0, 0, 0, legRoll },                 // pantalon izquierdo
+        { 0, 28, 0, 8, 8, 8, 0.5, 32, 0, 0, 24, 0, 0, headYaw, 0 },                  // sombrero
     };
 
-    const double th = qDegreesToRadians(yawDeg), ph = qDegreesToRadians(pitchDeg);
-    const double cy = std::cos(th), sy = std::sin(th), cp = std::cos(ph), sp = std::sin(ph);
     struct V3 {
         double x, y, z;
     };
-    auto rot = [&](V3 v) {  // yaw (eje Y) y luego inclinacion (eje X)
-        const double x1 = v.x * cy + v.z * sy, z1 = -v.x * sy + v.z * cy;
-        return V3{ x1, v.y * cp - z1 * sp, v.y * sp + z1 * cp };
+    const double th = qDegreesToRadians(yawDeg), ph = qDegreesToRadians(pitchDeg);
+    const double cyw = std::cos(th), syw = std::sin(th), cpt = std::cos(ph), spt = std::sin(ph);
+    auto rot = [&](V3 v) {  // giro de toda la figura: yaw (eje Y) y luego inclinacion (eje X)
+        const double x1 = v.x * cyw + v.z * syw, z1 = -v.x * syw + v.z * cyw;
+        return V3{ x1, v.y * cpt - z1 * spt, v.y * spt + z1 * cpt };
+    };
+    auto partRot = [](V3 v, double rx, double ry, double rz) {  // giro de una pieza: Z, luego X, luego Y
+        const double czr = std::cos(qDegreesToRadians(rz)), szr = std::sin(qDegreesToRadians(rz));
+        double x = v.x * czr - v.y * szr, y = v.x * szr + v.y * czr, z = v.z;
+        const double cxr = std::cos(qDegreesToRadians(rx)), sxr = std::sin(qDegreesToRadians(rx));
+        const double y2 = y * cxr - z * sxr, z2 = y * sxr + z * cxr;
+        y = y2;
+        z = z2;
+        const double cyr = std::cos(qDegreesToRadians(ry)), syr = std::sin(qDegreesToRadians(ry));
+        const double x2 = x * cyr + z * syr, z3 = -x * syr + z * cyr;
+        return V3{ x2, y, z3 };
     };
 
     struct Face {
-        QPointF p0, p1, p2, p3;  // esquina sup. izq., sup. der., inf. izq. e inf. der. ya proyectadas (sin escala)
+        QPointF p0, p1, p2, p3;
         QRect src;
         double depth;
         double shade;
@@ -916,19 +1013,20 @@ QPixmap skinRender(const QImage& texIn, bool slim, int outW, int outH, double ya
             QRect src;
         };
         const Def defs[] = {
-            { { -hx, hy, hz }, { hx, hy, hz }, { -hx, -hy, hz }, { 0, 0, 1 }, QRect(u + d, v + d, w, h) },            // frente
-            { { hx, hy, -hz }, { -hx, hy, -hz }, { hx, -hy, -hz }, { 0, 0, -1 }, QRect(u + 2 * d + w, v + d, w, h) },  // espalda
-            { { -hx, hy, -hz }, { -hx, hy, hz }, { -hx, -hy, -hz }, { -1, 0, 0 }, QRect(u, v + d, d, h) },            // lado derecho
-            { { hx, hy, hz }, { hx, hy, -hz }, { hx, -hy, hz }, { 1, 0, 0 }, QRect(u + d + w, v + d, d, h) },         // lado izquierdo
-            { { -hx, hy, -hz }, { hx, hy, -hz }, { -hx, hy, hz }, { 0, 1, 0 }, QRect(u + d, v, w, d) },               // arriba
+            { { -hx, hy, hz }, { hx, hy, hz }, { -hx, -hy, hz }, { 0, 0, 1 }, QRect(u + d, v + d, w, h) },
+            { { hx, hy, -hz }, { -hx, hy, -hz }, { hx, -hy, -hz }, { 0, 0, -1 }, QRect(u + 2 * d + w, v + d, w, h) },
+            { { -hx, hy, -hz }, { -hx, hy, hz }, { -hx, -hy, -hz }, { -1, 0, 0 }, QRect(u, v + d, d, h) },
+            { { hx, hy, hz }, { hx, hy, -hz }, { hx, -hy, hz }, { 1, 0, 0 }, QRect(u + d + w, v + d, d, h) },
+            { { -hx, hy, -hz }, { hx, hy, -hz }, { -hx, hy, hz }, { 0, 1, 0 }, QRect(u + d, v, w, d) },
         };
         for (const Def& f : defs) {
-            const V3 n = rot(f.n);
+            const V3 n = rot(partRot(f.n, b.rx, b.ry, b.rz));
             if (n.z <= 0.001)
                 continue;
             auto place = [&](const V3& p) {
-                const V3 r = rot({ b.cx + p.x, b.cy + p.y, b.cz + p.z });
-                return V3{ r.x, r.y, r.z };
+                V3 q{ b.cx + p.x - b.px, b.cy + p.y - b.py, b.cz + p.z - b.pz };
+                q = partRot(q, b.rx, b.ry, b.rz);
+                return rot(V3{ q.x + b.px, q.y + b.py, q.z + b.pz });
             };
             const V3 a0 = place(f.tl), a1 = place(f.tr), a2 = place(f.bl);
             Face fc;
@@ -951,8 +1049,8 @@ QPixmap skinRender(const QImage& texIn, bool slim, int outW, int outH, double ya
     canvas.fill(Qt::transparent);
     QPainter p(&canvas);
     p.setRenderHint(QPainter::SmoothPixmapTransform, false);
-    const double unit = qMin(H / 37.0, W / 21.0);
-    const V3 mid = rot({ 0, 16, 0 });
+    const double unit = qMin(H / 37.0, W / 25.0);
+    const V3 mid = rot(V3{ 0, 16, 0 });
     auto toScreen = [&](const QPointF& q) { return QPointF(W / 2.0 + (q.x() - mid.x) * unit, H / 2.0 - (q.y() - mid.y) * unit); };
     for (const Face& f : faces) {
         const QPointF P0 = toScreen(f.p0), P1 = toScreen(f.p1), P2 = toScreen(f.p2), P3 = toScreen(f.p3);
@@ -965,7 +1063,7 @@ QPixmap skinRender(const QImage& texIn, bool slim, int outW, int outH, double ya
         p.setTransform(QTransform(m11, m12, m21, m22, dx, dy));
         p.drawImage(QPointF(f.src.x(), f.src.y()), t, QRectF(f.src));
         p.resetTransform();
-        if (f.shade > 0.02) {  // caras laterales algo mas oscuras para dar volumen
+        if (f.shade > 0.02) {
             p.setCompositionMode(QPainter::CompositionMode_SourceAtop);
             p.setPen(Qt::NoPen);
             p.setBrush(QColor(0, 0, 0, int(90 * f.shade)));

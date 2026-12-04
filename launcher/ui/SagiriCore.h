@@ -16,10 +16,15 @@
 #include <QSettings>
 #include <QStringList>
 #include <QDateTime>
+#include <QLabel>
 #include <QImage>
+#include <QRectF>
 #include <QUrl>
 #include <functional>
 
+class QEnterEvent;
+class QPaintEvent;
+class QPainter;
 class QScrollArea;
 class QWidget;
 
@@ -60,7 +65,7 @@ QPushButton* makeButton(QWidget* parent, const QString& text, bool primary, cons
 void clearLayout(QLayout* l);
 
 // Render 3D (proyeccion ortogonal) de una skin: cuerpo completo girado, con capas externas. No usa OpenGL.
-QPixmap skinRender(const QImage& texture, bool slim, int outW, int outH, double yawDeg = -28.0, double pitchDeg = 12.0);
+QPixmap skinRender(const QImage& texture, bool slim, int outW, int outH, double yawDeg = 0.0, double pitchDeg = 2.0, bool posed = true);
 // Pinta la barra de titulo de Windows con los colores del tema (Windows 11; en Windows 10 solo modo oscuro).
 void tintTitleBar(QWidget* window, const Theme& t);
 // Desplazamiento suave con la rueda del raton.
@@ -117,11 +122,36 @@ class Http : public QObject {
     QHash<QString, QPixmap> m_cache;
 };
 
-// Tarjeta en la que se puede hacer clic (videos, noticias).
-class LinkCard : public QFrame {
+// Borde y brillo de "cristal liquido" (estilo iOS 26): luz fuerte en dos esquinas opuestas, relleno translucido y brillo arriba.
+void paintGlassRim(QPainter& p, const QRectF& r, qreal radius, qreal strength = 1.0);
+
+// Marco con borde de cristal: al pasar el raton (o si se marca como seleccionado) se dibuja el reborde brillante.
+class GlassFrame : public QFrame {
+   public:
+    explicit GlassFrame(QWidget* parent = nullptr) : QFrame(parent) {}
+    void setGlassRim(bool on)
+    {
+        m_rim = on;
+        update();
+    }
+    void setHoverRim(bool on) { m_hoverEnabled = on; }
+
+   protected:
+    void paintEvent(QPaintEvent* e) override;
+    void enterEvent(QEnterEvent* e) override;
+    void leaveEvent(QEvent* e) override;
+
+   private:
+    bool m_rim = false;
+    bool m_hover = false;
+    bool m_hoverEnabled = true;
+};
+
+// Tarjeta en la que se puede hacer clic (videos, noticias, instancias, skins).
+class LinkCard : public GlassFrame {
     Q_OBJECT
    public:
-    explicit LinkCard(QWidget* parent = nullptr) : QFrame(parent) { setCursor(Qt::PointingHandCursor); }
+    explicit LinkCard(QWidget* parent = nullptr) : GlassFrame(parent) { setCursor(Qt::PointingHandCursor); }
 
    signals:
     void clicked();
@@ -131,8 +161,27 @@ class LinkCard : public QFrame {
     {
         if (e->button() == Qt::LeftButton && rect().contains(e->position().toPoint()))
             emit clicked();
-        QFrame::mouseReleaseEvent(e);
+        GlassFrame::mouseReleaseEvent(e);
     }
+};
+
+// Boton de la barra lateral: cuando esta activo lleva el reborde de cristal.
+class RailButton : public QPushButton {
+   public:
+    explicit RailButton(QWidget* parent = nullptr) : QPushButton(parent) {}
+
+   protected:
+    void paintEvent(QPaintEvent* e) override;
+};
+
+// Etiqueta con reborde de cristal (avisos y estado).
+class GlassLabel : public QLabel {
+   public:
+    explicit GlassLabel(QWidget* parent = nullptr) : QLabel(parent) {}
+    GlassLabel(const QString& text, QWidget* parent = nullptr) : QLabel(text, parent) {}
+
+   protected:
+    void paintEvent(QPaintEvent* e) override;
 };
 
 }  // namespace Sagiri
