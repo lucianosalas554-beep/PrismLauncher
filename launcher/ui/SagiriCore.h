@@ -16,7 +16,9 @@
 #include <QSettings>
 #include <QStringList>
 #include <QDateTime>
+#include <QCheckBox>
 #include <QLabel>
+#include <QPointer>
 #include <QImage>
 #include <QRectF>
 #include <QUrl>
@@ -26,6 +28,8 @@ class QEnterEvent;
 class QPaintEvent;
 class QPainter;
 class QScrollArea;
+class QVariantAnimation;
+class QMouseEvent;
 class QWidget;
 
 namespace Sagiri {
@@ -159,9 +163,11 @@ class LinkCard : public GlassFrame {
    protected:
     void mouseReleaseEvent(QMouseEvent* e) override
     {
+        QPointer<LinkCard> self(this);  // el clic puede reconstruir la lista y borrar esta tarjeta
         if (e->button() == Qt::LeftButton && rect().contains(e->position().toPoint()))
             emit clicked();
-        GlassFrame::mouseReleaseEvent(e);
+        if (self)
+            GlassFrame::mouseReleaseEvent(e);
     }
 };
 
@@ -172,6 +178,66 @@ class RailButton : public QPushButton {
 
    protected:
     void paintEvent(QPaintEvent* e) override;
+};
+
+// Interruptor animado. Adaptado de Uiverse.io (ver SagiriCore.cpp). Usa los colores del tema.
+class SwitchBox : public QCheckBox {
+   public:
+    explicit SwitchBox(QWidget* parent = nullptr);
+    SwitchBox(const QString& text, QWidget* parent = nullptr);
+
+   protected:
+    void paintEvent(QPaintEvent* e) override;
+
+   private:
+    void init();
+    void retarget(bool on);
+    QVariantAnimation* m_clock = nullptr;
+    qreal m_c = 0, m_k = 0, m_f = 0;     // progreso actual: barra central, circulos y color
+    qreal m_c0 = 0, m_k0 = 0, m_f0 = 0;  // progreso al empezar la animacion
+    qreal m_target = 0;
+    QImage m_cache;
+    QSize m_cacheSize;
+    qreal m_cacheC = -1, m_cacheK = -1;
+};
+
+// Casilla de verificacion animada. Adaptada de Uiverse.io (ver SagiriCore.cpp). Usa los colores del tema.
+class UiCheckBox : public QCheckBox {
+   public:
+    explicit UiCheckBox(QWidget* parent = nullptr);
+    UiCheckBox(const QString& text, QWidget* parent = nullptr);
+
+   protected:
+    void paintEvent(QPaintEvent* e) override;
+    void mousePressEvent(QMouseEvent* e) override;
+    void enterEvent(QEnterEvent* e) override;
+    void leaveEvent(QEvent* e) override;
+
+   private:
+    void init();
+    void animateTo(QVariantAnimation* a, qreal to);
+    QVariantAnimation* m_hoverAnim = nullptr;
+    QVariantAnimation* m_fillAnim = nullptr;
+    QVariantAnimation* m_markAnim = nullptr;
+    QVariantAnimation* m_haloAnim = nullptr;
+    qreal m_hover = 0, m_fill = 0, m_mark = 0, m_markOpacity = 0, m_halo = -1, m_markFrom = 0;
+    bool m_pressOff = false;
+};
+
+// Boton de ajustes con tres barras y puntos que se deslizan. Adaptado de Uiverse.io (ver SagiriCore.cpp).
+class SettingsButton : public QPushButton {
+   public:
+    explicit SettingsButton(QWidget* parent = nullptr);
+    QSize sizeHint() const override { return QSize(45, 45); }
+
+   protected:
+    void paintEvent(QPaintEvent* e) override;
+    void enterEvent(QEnterEvent* e) override;
+    void leaveEvent(QEvent* e) override;
+
+   private:
+    QVariantAnimation* m_anim = nullptr;
+    qreal m_p = 0;
 };
 
 // Etiqueta con reborde de cristal (avisos y estado).

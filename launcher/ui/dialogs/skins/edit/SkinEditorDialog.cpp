@@ -385,7 +385,7 @@ SkinEditorDialog::SkinEditorDialog(QWidget* parent, const QImage& skin, bool sli
     auto* center = new QVBoxLayout();
     center->addWidget(new QLabel(tr("<b>Vista 3D</b> (arrastra para girar)"), this));
     center->addWidget(previewWidget, 1);
-    auto* slimCb = new QCheckBox(tr("Brazos delgados (Alex)"), this);
+    auto* slimCb = new Sagiri::UiCheckBox(tr("Brazos delgados (Alex)"), this);
     slimCb->setChecked(slim);
     connect(slimCb, &QCheckBox::toggled, this, [this](bool on) {
         m_model.setModel(on ? SkinModel::SLIM : SkinModel::CLASSIC);
@@ -409,10 +409,10 @@ SkinEditorDialog::SkinEditorDialog(QWidget* parent, const QImage& skin, bool sli
     connect(m_canvas, &PixelCanvas::zoomWheel, this, [zoom](int d) { zoom->setValue(zoom->value() + d); });
     zoomRow->addWidget(new QLabel(tr("Zoom"), this));
     zoomRow->addWidget(zoom, 1);
-    auto* grid = new QCheckBox(tr("Cuadricula"), this);
+    auto* grid = new Sagiri::UiCheckBox(tr("Cuadricula"), this);
     grid->setChecked(true);
     connect(grid, &QCheckBox::toggled, m_canvas, &PixelCanvas::setShowGrid);
-    auto* guide = new QCheckBox(tr("Guia"), this);
+    auto* guide = new Sagiri::UiCheckBox(tr("Guia"), this);
     guide->setChecked(true);
     connect(guide, &QCheckBox::toggled, m_canvas, &PixelCanvas::setShowGuide);
     zoomRow->addWidget(grid);
@@ -470,7 +470,7 @@ SkinEditorDialog::SkinEditorDialog(QWidget* parent, const QImage& skin, bool sli
     right->addWidget(new QLabel(tr("<b>Capas</b> (ocultar parte del cuerpo)"), this));
     auto* layers = new QGridLayout();
     for (int i = 0; i < PixelCanvas::regionCount(); ++i) {
-        auto* cb = new QCheckBox(tr(PixelCanvas::regionName(i).toLatin1().constData()), this);
+        auto* cb = new Sagiri::UiCheckBox(tr(PixelCanvas::regionName(i).toLatin1().constData()), this);
         cb->setChecked(true);
         connect(cb, &QCheckBox::toggled, this, [this, i](bool on) { m_canvas->setRegionVisible(i, on); });
         layers->addWidget(cb, i / 3, i % 3);

@@ -177,9 +177,9 @@ InstancePage::InstancePage(QWidget* parent) : QWidget(parent)
     play->setMinimumHeight(44);
     play->setMinimumWidth(130);
     head->addWidget(play);
-    auto* gear = Sagiri::makeButton(this, QString(), false, [this]() { emit advancedRequested(m_id); }, "gear");
+    auto* gear = new Sagiri::SettingsButton(this);
     gear->setToolTip(tr("Ajustes avanzados de la instancia (versiones, Java, componentes)"));
-    gear->setMinimumHeight(44);
+    connect(gear, &QPushButton::clicked, this, [this]() { emit advancedRequested(m_id); });
     head->addWidget(gear);
     auto* more = new QPushButton(this);
     more->setIcon(Sagiri::icon("dots", Qt::white, 18));
@@ -408,8 +408,7 @@ void InstancePage::addRow(const QString& path, const QString& kind)
     ver->setFixedWidth(300);
     h->addWidget(ver);
     if (kind == "mod") {
-        auto* tg = new QCheckBox(f);
-        tg->setProperty("switch", true);
+        auto* tg = new Sagiri::SwitchBox(f);
         tg->setToolTip(tr("Activar o desactivar el mod"));
         tg->setChecked(!path.endsWith(".disabled", Qt::CaseInsensitive));
         connect(tg, &QCheckBox::toggled, this, [this, f](bool on) { toggleMod(f, on); });
@@ -688,7 +687,8 @@ SkinsPage::SkinsPage(QWidget* parent) : QWidget(parent)
         m_previewLabel->setAlignment(Qt::AlignCenter);
         previewWidget = m_previewLabel;
     }
-    previewWidget->setMinimumSize(300, 420);
+    previewWidget->setMinimumSize(280, 220);
+    previewWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     left->addWidget(previewWidget, 1);
     auto* drag = new QLabel(tr("Arrastra para girar"), this);
     drag->setAlignment(Qt::AlignCenter);
@@ -715,13 +715,14 @@ SkinsPage::SkinsPage(QWidget* parent) : QWidget(parent)
     sv->addWidget(new QLabel(tr("Capa:"), style));
     auto* capeHost = new QWidget();
     m_capeRow = new QHBoxLayout(capeHost);
-    m_capeRow->setContentsMargins(0, 0, 0, 0);
+    m_capeRow->setContentsMargins(4, 3, 4, 3);
     m_capeRow->setSpacing(8);
     auto* capeScroll = new QScrollArea(style);
     capeScroll->setWidget(capeHost);
     capeScroll->setWidgetResizable(true);
     capeScroll->setFrameShape(QFrame::NoFrame);
-    capeScroll->setFixedHeight(106);
+    capeScroll->setFixedHeight(112);
+    capeScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     capeScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     sv->addWidget(capeScroll);
     left->addWidget(style);
@@ -1412,7 +1413,7 @@ CreateInstanceDialog::CreateInstanceDialog(QWidget* parent) : QDialog(parent)
     m_name = new QLineEdit(this);
     m_name->setPlaceholderText(tr("Nombre de la instancia"));
     m_mc = new QComboBox(this);
-    m_snap = new QCheckBox(tr("Mostrar snapshots y versiones antiguas"), this);
+    m_snap = new Sagiri::UiCheckBox(tr("Mostrar snapshots y versiones antiguas"), this);
     m_loader = new QComboBox(this);
     m_loader->addItem(tr("Vanilla (sin mods)"), QString());
     m_loader->addItem("Fabric", "net.fabricmc.fabric-loader");

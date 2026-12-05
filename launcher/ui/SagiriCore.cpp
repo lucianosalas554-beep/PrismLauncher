@@ -3,6 +3,13 @@
 
 #include <QLinearGradient>
 #include <QEnterEvent>
+#include <QCheckBox>
+#include <QStyleOptionButton>
+#include <QStylePainter>
+#include <QVariantAnimation>
+#include <QRadialGradient>
+#include <QEasingCurve>
+#include <vector>
 #include <QGraphicsOpacityEffect>
 #include <QMainWindow>
 #include <QDialog>
@@ -253,9 +260,10 @@ QSlider::handle:horizontal { background:@ACCENT; width:16px; margin:-5px 0; bord
 QTabWidget::pane { border:0; }
 QTabBar::tab { background:transparent; color:@MUTED; padding:10px 18px; border-radius:@Rpx; margin-right:4px; }
 QTabBar::tab:selected { background:@ACCENTA; color:@TEXT; }
-QCheckBox[switch="true"]::indicator { width:44px; height:24px; }
-QCheckBox[switch="true"]::indicator:unchecked { image:url(@SWOFF); }
-QCheckBox[switch="true"]::indicator:checked { image:url(@SWON); }
+QCheckBox[switch="true"] { spacing:12px; }
+QCheckBox[switch="true"]::indicator, QCheckBox[switch="true"]::indicator:unchecked, QCheckBox[switch="true"]::indicator:checked { width:58px; height:28px; image:none; background:transparent; border:0; }
+QCheckBox[uicheck="true"] { spacing:10px; padding:5px; }
+QCheckBox[uicheck="true"]::indicator, QCheckBox[uicheck="true"]::indicator:unchecked, QCheckBox[uicheck="true"]::indicator:checked { width:20px; height:20px; image:none; background:transparent; border:0; }
 QToolTip { background:@SOLID; color:@TEXT; border:1px solid @LINE; padding:4px; }
 )QSS";
     {
@@ -269,8 +277,6 @@ QToolTip { background:@SOLID; color:@TEXT; border:1px solid @LINE; padding:4px; 
             const double d = h - 6;
             p.drawEllipse(QRectF(right ? w - d - 3 : 3, 3, d, d));
         };
-        q.replace("@SWOFF", uiAsset("sw_off_" + off.name().mid(1), [&](QPainter& p, int w, int h) { pill(p, w, h, off, false, QColor("#ffffff")); }, 44, 24));
-        q.replace("@SWON", uiAsset("sw_on_" + acc.name().mid(1), [&](QPainter& p, int w, int h) { pill(p, w, h, acc, true, QColor("#ffffff")); }, 44, 24));
         auto chevron = [muted](bool down) {
             return [muted, down](QPainter& p, int w, int h) {
                 p.setPen(QPen(muted, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
@@ -598,7 +604,10 @@ QPushButton* makeButton(QWidget* parent, const QString& text, bool primary, cons
 void clearLayout(QLayout* l)
 {
     while (QLayoutItem* it = l->takeAt(0)) {
-        delete it->widget();
+        if (QWidget* w = it->widget()) {
+            w->hide();
+            w->deleteLater();  // no se borra al instante: puede estar dentro de su propia senal (clic)
+        }
         delete it;
     }
 }
@@ -875,14 +884,6 @@ void paintGlassRim(QPainter& p, const QRectF& r, qreal radius, qreal s)
     const qreal in = 2.4;
     p.setPen(QPen(QColor(255, 255, 255, al(24)), 1.0));
     p.drawRoundedRect(rr.adjusted(in, in, -in, -in), qMax<qreal>(0, radius - in), qMax<qreal>(0, radius - in));
-    // brillo especular en la parte de arriba
-    const QRectF top(rr.left() + radius * 0.7, rr.top() + 1.6, qMax<qreal>(2, rr.width() - radius * 1.4), qMin<qreal>(rr.height() * 0.16, 12.0));
-    QLinearGradient hg(top.topLeft(), top.bottomLeft());
-    hg.setColorAt(0.0, QColor(255, 255, 255, al(58)));
-    hg.setColorAt(1.0, QColor(255, 255, 255, 0));
-    p.setPen(Qt::NoPen);
-    p.setBrush(hg);
-    p.drawRoundedRect(top, top.height() / 2, top.height() / 2);
     p.restore();
 }
 
@@ -924,6 +925,456 @@ void GlassLabel::paintEvent(QPaintEvent* e)
     QLabel::paintEvent(e);
     QPainter p(this);
     paintGlassRim(p, QRectF(rect()), qMin<qreal>(14.0, height() / 2.0), 0.8);
+}
+
+// ------------------------------------------------------------ elementos animados (Uiverse.io)
+// Interruptor adaptado de:
+// From Uiverse.io by njesenberger - https://uiverse.io/njesenberger/friendly-otter-40
+// MIT License, Copyright (c) njesenberger (Nicolas Jesenberger)
+//
+// Casilla adaptada de:
+// From Uiverse.io by Galahhad - https://uiverse.io/Galahhad/sweet-ape-100
+// MIT License, Copyright (c) https://ant.design/components/checkbox, Galahhad (Galahad)
+//
+// Boton de ajustes adaptado de:
+// From Uiverse.io by vinodjangid07 - https://uiverse.io/vinodjangid07/nasty-moose-44
+// MIT License, Copyright (c) vinodjangid07 (Vinod Jangid)
+//
+// Se conservan la forma y las animaciones originales; los colores salen del tema de SagiriPrism.
+namespace {
+
+QEasingCurve cssCurve(qreal x1, qreal y1, qreal x2, qreal y2)
+{
+    QEasingCurve e(QEasingCurve::BezierSpline);
+    e.addCubicBezierSegment(QPointF(x1, y1), QPointF(x2, y2), QPointF(1.0, 1.0));
+    return e;
+}
+
+qreal easeCss(qreal u)  // transition por defecto de CSS: ease
+{
+    static const QEasingCurve e = cssCurve(0.25, 0.1, 0.25, 1.0);
+    return e.valueForProgress(qBound<qreal>(0.0, u, 1.0));
+}
+
+QColor mixColor(const QColor& a, const QColor& b, qreal u)
+{
+    u = qBound<qreal>(0.0, u, 1.0);
+    return QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * u, a.greenF() + (b.greenF() - a.greenF()) * u,
+                            a.blueF() + (b.blueF() - a.blueF()) * u, a.alphaF() + (b.alphaF() - a.alphaF()) * u);
+}
+
+QPainterPath switchBackground()  // forma de nube del interruptor (viewBox 292 x 142)
+{
+    QPainterPath p;
+    p.moveTo(71, 142);
+    p.cubicTo(31.7878, 142, 0, 110.212, 0, 71);
+    p.cubicTo(0, 31.7878, 31.7878, 0, 71, 0);
+    p.cubicTo(110.212, 0, 119, 30, 146, 30);
+    p.cubicTo(173, 30, 182, 0, 221, 0);
+    p.cubicTo(260, 0, 292, 31.7878, 292, 71);
+    p.cubicTo(292, 110.212, 260.212, 142, 221, 142);
+    p.cubicTo(181.788, 142, 173, 112, 146, 112);
+    p.cubicTo(119, 112, 110.212, 142, 71, 142);
+    p.closeSubpath();
+    return p;
+}
+
+void startTo(QVariantAnimation* a, qreal from, qreal to)
+{
+    a->stop();
+    a->setStartValue(from);
+    a->setEndValue(to);
+    a->start();
+}
+
+}  // namespace
+
+// ---- interruptor
+SwitchBox::SwitchBox(QWidget* parent) : QCheckBox(parent)
+{
+    init();
+}
+
+SwitchBox::SwitchBox(const QString& text, QWidget* parent) : QCheckBox(text, parent)
+{
+    init();
+}
+
+void SwitchBox::init()
+{
+    setProperty("switch", true);
+    setCursor(Qt::PointingHandCursor);
+    m_target = isChecked() ? 1.0 : 0.0;
+    m_c = m_k = m_f = m_target;
+    m_clock = new QVariantAnimation(this);
+    m_clock->setStartValue(0.0);
+    m_clock->setEndValue(700.0);
+    m_clock->setDuration(700);
+    connect(m_clock, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        const qreal ms = v.toDouble();
+        m_c = m_c0 + (m_target - m_c0) * easeCss(ms / 600.0);  // la barra central tarda .6 s
+        m_k = m_k0 + (m_target - m_k0) * easeCss(ms / 450.0);  // los circulos .45 s
+        m_f = m_f0 + (m_target - m_f0) * easeCss(ms / 400.0);  // el color .4 s
+        update();
+    });
+    connect(this, &QCheckBox::toggled, this, [this](bool on) { retarget(on); });
+}
+
+void SwitchBox::retarget(bool on)
+{
+    m_target = on ? 1.0 : 0.0;
+    if (!isVisible()) {  // sin animacion mientras la pagina aun no se ve
+        m_clock->stop();
+        m_c = m_k = m_f = m_target;
+        update();
+        return;
+    }
+    m_c0 = m_c;
+    m_k0 = m_k;
+    m_f0 = m_f;
+    m_clock->stop();
+    m_clock->start();
+}
+
+void SwitchBox::paintEvent(QPaintEvent*)
+{
+    QStylePainter sp(this);
+    QStyleOptionButton opt;
+    initStyleOption(&opt);
+    const QRect ind = style()->subElementRect(QStyle::SE_CheckBoxIndicator, &opt, this);
+    QStyleOptionButton lab = opt;
+    lab.rect = style()->subElementRect(QStyle::SE_CheckBoxContents, &opt, this);
+    sp.drawControl(QStyle::CE_CheckBoxLabel, lab);
+    if (!isEnabled())
+        sp.setOpacity(0.45);
+
+    const Theme t = Config::get().theme();
+    const qreal dpr = devicePixelRatioF();
+    const QSize px(qMax(8, int(ind.width() * dpr)), qMax(8, int(ind.height() * dpr)));
+    const qreal sc = qreal(px.width()) / 292.0;
+    const qreal oy = (px.height() - 142.0 * sc) / 2.0;
+    const QColor inactive = t.panel2.lighter(165), active = t.accent;
+
+    QImage frame(px, QImage::Format_ARGB32_Premultiplied);
+    frame.fill(Qt::transparent);
+    QPainter p(&frame);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.translate(0, oy);
+    p.scale(sc, sc);
+    p.setPen(Qt::NoPen);
+    p.setBrush(mixColor(inactive, active, m_f));  // fondo de nube
+    p.drawPath(switchBackground());
+    p.setBrush(mixColor(inactive, QColor(255, 255, 255), m_f));  // barra "encendido" (a la izquierda)
+    p.drawRoundedRect(QRectF(64, 39, 12, 64), 6, 6);
+    QPainterPath ring;  // anillo "apagado" (a la derecha)
+    ring.setFillRule(Qt::OddEvenFill);
+    ring.addEllipse(QPointF(221, 71), 32, 32);
+    ring.addEllipse(QPointF(221, 71), 20, 20);
+    p.setBrush(mixColor(QColor(234, 234, 236, 210), active, m_f));
+    p.drawPath(ring);
+    p.end();
+
+    // la "gota": tres formas blancas desenfocadas y recortadas por umbral, como el filtro goo del original
+    if (m_cache.isNull() || m_cacheSize != px || !qFuzzyCompare(m_cacheC + 1, m_c + 1) || !qFuzzyCompare(m_cacheK + 1, m_k + 1)) {
+        QImage shapes(px, QImage::Format_ARGB32_Premultiplied);
+        shapes.fill(Qt::transparent);
+        QPainter gp(&shapes);
+        gp.setRenderHint(QPainter::Antialiasing);
+        gp.setPen(Qt::NoPen);
+        gp.setBrush(Qt::white);
+        gp.translate(0, oy);
+        gp.scale(sc, sc);
+        const qreal sl = 1.0 - m_k, sr = m_k;  // los circulos se encogen hacia el centro (146, 71)
+        gp.drawRoundedRect(QRectF(13 + 150 * m_c, 42, 116, 58), 29, 29);
+        if (sl > 0.002)
+            gp.drawEllipse(QPointF(146 - 75 * sl, 71), 57 * sl, 57 * sl);
+        if (sr > 0.002)
+            gp.drawEllipse(QPointF(146 + 75 * sr, 71), 57 * sr, 57 * sr);
+        gp.end();
+
+        const int W = shapes.width(), H = shapes.height();
+        std::vector<float> a(size_t(W) * H), tmp(size_t(W) * H);
+        for (int y = 0; y < H; ++y) {
+            const QRgb* line = reinterpret_cast<const QRgb*>(shapes.constScanLine(y));
+            for (int x = 0; x < W; ++x)
+                a[size_t(y) * W + x] = qAlpha(line[x]) / 255.0f;
+        }
+        const float sigma = float(10.0 * sc);
+        const int r = qMax(1, int(std::ceil(sigma * 3.0f)));
+        std::vector<float> kern(size_t(2 * r + 1));
+        float sum = 0;
+        for (int i = -r; i <= r; ++i) {
+            kern[size_t(i + r)] = std::exp(-float(i * i) / (2.0f * sigma * sigma));
+            sum += kern[size_t(i + r)];
+        }
+        for (auto& v : kern)
+            v /= sum;
+        for (int y = 0; y < H; ++y) {  // desenfoque horizontal
+            for (int x = 0; x < W; ++x) {
+                float acc = 0;
+                for (int i = -r; i <= r; ++i) {
+                    const int xx = x + i;
+                    if (xx >= 0 && xx < W)
+                        acc += a[size_t(y) * W + xx] * kern[size_t(i + r)];
+                }
+                tmp[size_t(y) * W + x] = acc;
+            }
+        }
+        for (int y = 0; y < H; ++y) {  // desenfoque vertical
+            for (int x = 0; x < W; ++x) {
+                float acc = 0;
+                for (int i = -r; i <= r; ++i) {
+                    const int yy = y + i;
+                    if (yy >= 0 && yy < H)
+                        acc += tmp[size_t(yy) * W + x] * kern[size_t(i + r)];
+                }
+                a[size_t(y) * W + x] = acc;
+            }
+        }
+        m_cache = QImage(px, QImage::Format_ARGB32_Premultiplied);
+        for (int y = 0; y < H; ++y) {
+            QRgb* line = reinterpret_cast<QRgb*>(m_cache.scanLine(y));
+            for (int x = 0; x < W; ++x) {
+                const float v = qBound(0.0f, 18.0f * a[size_t(y) * W + x] - 7.0f, 1.0f);  // matriz de color: alfa * 18 - 7
+                const int g = int(v * 255.0f + 0.5f);
+                line[x] = qRgba(g, g, g, g);
+            }
+        }
+        m_cacheSize = px;
+        m_cacheC = m_c;
+        m_cacheK = m_k;
+    }
+    QPainter fp(&frame);
+    fp.drawImage(0, 0, m_cache);
+    fp.end();
+    frame.setDevicePixelRatio(dpr);
+    sp.drawImage(ind.topLeft(), frame);
+}
+
+// ---- casilla de verificacion
+UiCheckBox::UiCheckBox(QWidget* parent) : QCheckBox(parent)
+{
+    init();
+}
+
+UiCheckBox::UiCheckBox(const QString& text, QWidget* parent) : QCheckBox(text, parent)
+{
+    init();
+}
+
+void UiCheckBox::init()
+{
+    setProperty("uicheck", true);
+    setCursor(Qt::PointingHandCursor);
+    m_fill = isChecked() ? 1.0 : 0.0;
+    m_mark = isChecked() ? 1.2 : 0.0;
+    m_markOpacity = isChecked() ? 1.0 : 0.0;
+    m_hoverAnim = new QVariantAnimation(this);
+    m_hoverAnim->setDuration(300);
+    m_hoverAnim->setEasingCurve(cssCurve(0.25, 0.1, 0.25, 1.0));
+    connect(m_hoverAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        m_hover = v.toDouble();
+        update();
+    });
+    m_fillAnim = new QVariantAnimation(this);
+    m_fillAnim->setDuration(300);
+    m_fillAnim->setEasingCurve(cssCurve(0.25, 0.1, 0.25, 1.0));
+    connect(m_fillAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        m_fill = v.toDouble();
+        update();
+    });
+    m_markAnim = new QVariantAnimation(this);
+    connect(m_markAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        const qreal ms = v.toDouble();  // al marcar: espera .1 s y rebota en .2 s; al desmarcar: .1 s
+        static const QEasingCurve in = cssCurve(0.12, 0.4, 0.29, 1.46);
+        static const QEasingCurve out = cssCurve(0.71, -0.46, 0.88, 0.6);
+        if (isChecked()) {
+            const qreal u = qBound<qreal>(0.0, (ms - 100.0) / 200.0, 1.0);
+            m_mark = 1.2 * in.valueForProgress(u);
+            m_markOpacity = ms >= 100.0 ? 1.0 : 0.0;
+        } else {
+            const qreal u = qBound<qreal>(0.0, ms / 100.0, 1.0);
+            m_mark = m_markFrom * (1.0 - out.valueForProgress(u));
+            m_markOpacity = m_markFrom > 0 ? qBound<qreal>(0.0, 1.0 - u, 1.0) : 0.0;
+        }
+        update();
+    });
+    m_haloAnim = new QVariantAnimation(this);
+    m_haloAnim->setDuration(500);
+    m_haloAnim->setStartValue(0.0);
+    m_haloAnim->setEndValue(1.0);
+    m_haloAnim->setEasingCurve(cssCurve(0.12, 0.4, 0.29, 1.46));
+    connect(m_haloAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        m_halo = v.toDouble();
+        update();
+    });
+    connect(m_haloAnim, &QVariantAnimation::finished, this, [this]() {
+        m_halo = -1;
+        update();
+    });
+    connect(this, &QCheckBox::toggled, this, [this](bool on) {
+        if (!isVisible()) {
+            m_fill = on ? 1.0 : 0.0;
+            m_mark = on ? 1.2 : 0.0;
+            m_markOpacity = on ? 1.0 : 0.0;
+            update();
+            return;
+        }
+        startTo(m_fillAnim, m_fill, on ? 1.0 : 0.0);
+        m_markFrom = m_mark;
+        m_markAnim->stop();
+        m_markAnim->setStartValue(0.0);
+        m_markAnim->setEndValue(on ? 300.0 : 100.0);
+        m_markAnim->setDuration(on ? 300 : 100);
+        m_markAnim->start();
+        if (on && m_pressOff)  // el halo solo aparece cuando se marca con el raton
+            startTo(m_haloAnim, 0.0, 1.0);
+        m_pressOff = false;
+    });
+}
+
+void UiCheckBox::mousePressEvent(QMouseEvent* e)
+{
+    m_pressOff = !isChecked();
+    QCheckBox::mousePressEvent(e);
+}
+
+void UiCheckBox::enterEvent(QEnterEvent* e)
+{
+    startTo(m_hoverAnim, m_hover, 1.0);
+    QCheckBox::enterEvent(e);
+}
+
+void UiCheckBox::leaveEvent(QEvent* e)
+{
+    startTo(m_hoverAnim, m_hover, 0.0);
+    QCheckBox::leaveEvent(e);
+}
+
+void UiCheckBox::paintEvent(QPaintEvent*)
+{
+    QStylePainter sp(this);
+    QStyleOptionButton opt;
+    initStyleOption(&opt);
+    const QRect ind = style()->subElementRect(QStyle::SE_CheckBoxIndicator, &opt, this);
+    QStyleOptionButton lab = opt;
+    lab.rect = style()->subElementRect(QStyle::SE_CheckBoxContents, &opt, this);
+    sp.drawControl(QStyle::CE_CheckBoxLabel, lab);
+    if (!isEnabled())
+        sp.setOpacity(0.5);
+    sp.setRenderHint(QPainter::Antialiasing);
+
+    const Theme t = Config::get().theme();
+    const QColor primary = t.accent;
+    QColor idleBorder = t.muted;
+    idleBorder.setAlpha(150);
+    const QRectF box = QRectF(ind).adjusted(0.5, 0.5, -0.5, -0.5);
+    const qreal d = box.width();
+    const qreal radius = 5.0;
+    // halo (el anillo que se expande y se desvanece al marcar)
+    if (m_halo >= 0.0) {
+        const qreal spread = d / 2.5 * qMax<qreal>(0.0, m_halo);
+        const qreal alpha = qBound<qreal>(0.0, 1.0 - m_halo, 1.0);
+        QPainterPath outer, inner;
+        outer.addRoundedRect(box.adjusted(-spread, -spread, spread, spread), radius + spread, radius + spread);
+        inner.addRoundedRect(box, radius, radius);
+        QColor hc = primary;
+        hc.setAlphaF(alpha);
+        sp.setPen(Qt::NoPen);
+        sp.setBrush(hc);
+        sp.drawPath(outer.subtracted(inner));
+    }
+    // caja
+    const QColor bg = mixColor(t.panel, primary, m_fill);
+    const QColor border = mixColor(mixColor(idleBorder, primary, m_hover), QColor(0, 0, 0, 0), m_fill);
+    sp.setBrush(bg);
+    sp.setPen(QPen(border, 1.0));
+    sp.drawRoundedRect(box, radius, radius);
+    // marca: dos bordes de 4x7 px girados 45 grados
+    if (m_mark > 0.001 && m_markOpacity > 0.001) {
+        sp.save();
+        sp.setOpacity(sp.opacity() * m_markOpacity);
+        sp.translate(box.left() + d * 0.5, box.top() + d * 0.4);
+        sp.rotate(45);
+        sp.scale(m_mark, m_mark);
+        QPainterPath tick;
+        tick.moveTo(1, -3.5);
+        tick.lineTo(1, 2.5);
+        tick.lineTo(-2, 2.5);
+        sp.setBrush(Qt::NoBrush);
+        sp.setPen(QPen(QColor(255, 255, 255), 2.0, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
+        sp.drawPath(tick);
+        sp.restore();
+    }
+}
+
+// ---- boton de ajustes
+SettingsButton::SettingsButton(QWidget* parent) : QPushButton(parent)
+{
+    setCursor(Qt::PointingHandCursor);
+    setFixedSize(45, 45);
+    m_anim = new QVariantAnimation(this);
+    m_anim->setDuration(300);
+    m_anim->setEasingCurve(cssCurve(0.25, 0.1, 0.25, 1.0));
+    connect(m_anim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        m_p = v.toDouble();
+        update();
+    });
+}
+
+void SettingsButton::enterEvent(QEnterEvent* e)
+{
+    startTo(m_anim, m_p, 1.0);
+    QPushButton::enterEvent(e);
+}
+
+void SettingsButton::leaveEvent(QEvent* e)
+{
+    startTo(m_anim, m_p, 0.0);
+    QPushButton::leaveEvent(e);
+}
+
+void SettingsButton::paintEvent(QPaintEvent*)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    if (!isEnabled())
+        p.setOpacity(0.5);
+    const Theme t = Config::get().theme();
+    const qreal side = qMin(width(), height());
+    const qreal s = side / 45.0;
+    const QRectF all((width() - side) / 2.0, (height() - side) / 2.0, side, side);
+    const QRectF box = all.adjusted(2 * s, 2 * s, -2 * s, -2 * s);  // el aro de 2 px queda dentro del boton
+    // aro (box-shadow 0 0 0 2px) y fondo
+    const QColor ring = isChecked() ? QColor(255, 255, 255, 235) : t.accent.lighter(175);
+    p.setPen(QPen(ring, 2 * s));
+    p.setBrush(t.accent);
+    p.drawRoundedRect(box.adjusted(-s, -s, s, s), 10 * s, 10 * s);
+    if (isChecked())
+        paintGlassRim(p, all, 12 * s, 0.9);
+    // tres barras de 22.5 x 2 px con un punto que se desliza
+    p.save();
+    p.translate(all.center());
+    p.scale(s, s);
+    p.translate(-22.5, -22.5);
+    for (int i = 0; i < 3; ++i) {
+        const qreal y = 13.5 + i * 8.0;
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(255, 255, 255, 235));
+        p.drawRoundedRect(QRectF(11.25, y, 22.5, 2.0), 2, 2);
+        const qreal dx = (i == 1) ? (4.0 - 8.0 * m_p) : (-4.0 + 8.0 * m_p);
+        const QPointF c(22.5 + dx, y + 1.0);
+        QRadialGradient glow(c, 8.0);  // box-shadow 0 0 5px white
+        glow.setColorAt(0.0, QColor(255, 255, 255, 150));
+        glow.setColorAt(1.0, QColor(255, 255, 255, 0));
+        p.setBrush(glow);
+        p.drawEllipse(c, 8.0, 8.0);
+        p.setBrush(QColor(255, 255, 255));  // borde blanco de 2 px
+        p.drawEllipse(c, 3.0, 3.0);
+        p.setBrush(t.accent.lighter(115));
+        p.drawEllipse(c, 1.0, 1.0);
+    }
+    p.restore();
 }
 
 // ------------------------------------------------------------ render 3D de skins (sin OpenGL)

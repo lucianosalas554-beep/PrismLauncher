@@ -979,7 +979,7 @@ QWidget* BloqueWindow::makeSettings()
     auto* so = new QWidget();
     auto* sl = new QGridLayout(so);
     sl->setAlignment(Qt::AlignTop);
-    auto* snd = new QCheckBox(tr("Sonidos suaves en la interfaz (Windows)"), so);
+    auto* snd = new Sagiri::SwitchBox(tr("Sonidos suaves en la interfaz (Windows)"), so);
     snd->setChecked(cfg.value("sound", true).toBool());
     connect(snd, &QCheckBox::toggled, this, [](bool on) { Sagiri::Config::get().setValue("sound", on); });
     sl->addWidget(snd, 0, 0, 1, 2);
@@ -1034,10 +1034,10 @@ QWidget* BloqueWindow::makeSettings()
     connect(javaPath, &QLineEdit::editingFinished, this, [javaPath]() { APPLICATION->settings()->set("JavaPath", javaPath->text()); });
     auto* jvm = new QLineEdit(settings->get("JvmArgs").toString(), ja);
     connect(jvm, &QLineEdit::editingFinished, this, [jvm]() { APPLICATION->settings()->set("JvmArgs", jvm->text()); });
-    auto* console = new QCheckBox(tr("Mostrar la consola del juego"), ja);
+    auto* console = new Sagiri::SwitchBox(tr("Mostrar la consola del juego"), ja);
     console->setChecked(settings->get("ShowConsole").toBool());
     connect(console, &QCheckBox::toggled, this, [](bool on) { APPLICATION->settings()->set("ShowConsole", on); });
-    auto* closeAfter = new QCheckBox(tr("Cerrar SagiriPrism al abrir el juego"), ja);
+    auto* closeAfter = new Sagiri::SwitchBox(tr("Cerrar SagiriPrism al abrir el juego"), ja);
     closeAfter->setChecked(settings->get("CloseAfterLaunch").toBool());
     connect(closeAfter, &QCheckBox::toggled, this, [](bool on) { APPLICATION->settings()->set("CloseAfterLaunch", on); });
     jl->addWidget(new QLabel(tr("Memoria minima"), ja), 0, 0);
@@ -1185,7 +1185,13 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     connect(plus, &QPushButton::clicked, this, [this]() { createInstance(); });
     rl->addWidget(plus);
     rl->addStretch(1);
-    rl->addWidget(railBtn("gear", tr("Configuracion"), PageSettings));
+    auto* settingsBtn = new Sagiri::SettingsButton(rail);
+    settingsBtn->setCheckable(true);
+    settingsBtn->setFixedSize(40, 40);
+    settingsBtn->setToolTip(tr("Configuracion"));
+    m_rail->addButton(settingsBtn, PageSettings);
+    connect(settingsBtn, &QPushButton::clicked, this, [this]() { go(PageSettings); });
+    rl->addWidget(settingsBtn);
     m_avatarBtn = new QPushButton(rail);
     m_avatarBtn->setProperty("rail", true);
     m_avatarBtn->setCursor(Qt::PointingHandCursor);
