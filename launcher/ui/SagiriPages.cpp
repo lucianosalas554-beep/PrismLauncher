@@ -188,12 +188,15 @@ InstancePage::InstancePage(QWidget* parent) : QWidget(parent)
     more->setCursor(Qt::PointingHandCursor);
     more->setMinimumHeight(44);
     connect(more, &QPushButton::clicked, this, [this, more]() {
-        QMenu menu(this);
-        QAction* openDir = menu.addAction(tr("Abrir carpeta"));
-        QAction* icon = menu.addAction(tr("Cambiar icono"));
-        QAction* del = menu.addAction(tr("Eliminar instancia"));
+        Sagiri::CardMenu menu(this);
+        QAction* openDir = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Abrir carpeta"));
+        QAction* icon = menu.addAction(Sagiri::icon("image", Qt::white, 18), tr("Cambiar icono"));
         menu.addSeparator();
-        QAction* adv = menu.addAction(tr("Ajustes avanzados..."));
+        QAction* del = menu.addAction(Sagiri::icon("trash", Qt::white, 18), tr("Eliminar instancia"));
+        menu.setDanger(del);
+        menu.addSeparator();
+        QAction* adv = menu.addAction(Sagiri::icon("gear", Qt::white, 18), tr("Ajustes avanzados..."));
+        menu.setSpecial(adv);
         QAction* chosen = menu.exec(more->mapToGlobal(QPoint(0, more->height())));
         if (chosen == openDir) {
             if (auto* inst = APPLICATION->instances()->getInstanceById(m_id))
@@ -973,7 +976,7 @@ void SkinsPage::rebuild()
     av->addWidget(plus);
     av->addWidget(at);
     connect(add, &Sagiri::LinkCard::clicked, this, [this, add]() {
-        QMenu menu(this);
+        Sagiri::CardMenu menu(this);
         QAction* file = menu.addAction(Sagiri::icon("image", Qt::white, 18), tr("Desde un archivo..."));
         QAction* text = menu.addAction(Sagiri::icon("search", Qt::white, 18), tr("Desde un nombre de usuario o enlace..."));
         QAction* chosen = menu.exec(add->mapToGlobal(QPoint(add->width() / 2, add->height() / 2)));

@@ -162,6 +162,60 @@ QList<ExternalInstance> readModrinthProfiles(const QString& appDir, QString* err
     return out;
 }
 
+void guessFromLog(ExternalInstance& e);
+
+// Plan B: se listan las carpetas de profiles aunque no se pueda leer app.db.
+QList<ExternalInstance> readModrinthFolders(const QString& appDir)
+{
+    QList<ExternalInstance> out;
+    const QFileInfoList subs = QDir(QDir(appDir).filePath("profiles")).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QFileInfo& fi : subs) {
+        ExternalInstance e;
+        e.path = fi.absoluteFilePath();
+        e.name = fi.fileName();
+        guessFromLog(e);
+        out << e;
+    }
+    return out;
+}
+
+// Si no se puede leer la base de datos de Modrinth, se deduce la version y el cargador del registro de la ultima partida.
+void guessFromLog(ExternalInstance& e)
+{
+    QFile f(QDir(e.path).filePath("logs/latest.log"));
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    const QString text = QString::fromUtf8(f.read(400000));
+    QRegularExpressionMatch m = QRegularExpression("Loading Minecraft (\\S+) with Fabric Loader (\\S+)").match(text);
+    if (m.hasMatch()) {
+        e.mc = m.captured(1);
+        e.loader = "fabric";
+        e.loaderVersion = m.captured(2);
+        return;
+    }
+    m = QRegularExpression("Loading Minecraft (\\S+) with Quilt Loader (\\S+)").match(text);
+    if (m.hasMatch()) {
+        e.mc = m.captured(1);
+        e.loader = "quilt";
+        e.loaderVersion = m.captured(2);
+        return;
+    }
+    const QRegularExpressionMatch mc = QRegularExpression("--fml\\.mcVersion,\\s*([^,\\]\\s]+)").match(text);
+    m = QRegularExpression("--fml\\.neoForgeVersion,\\s*([^,\\]\\s]+)").match(text);
+    if (m.hasMatch() && mc.hasMatch()) {
+        e.mc = mc.captured(1);
+        e.loader = "neoforge";
+        e.loaderVersion = m.captured(1);
+        return;
+    }
+    m = QRegularExpression("--fml\\.forgeVersion,\\s*([^,\\]\\s]+)").match(text);
+    if (m.hasMatch() && mc.hasMatch()) {
+        e.mc = mc.captured(1);
+        e.loader = "forge";
+        e.loaderVersion = m.captured(1);
+    }
+}
+
 QString readFirstLine(const QString& file)
 {
     QFile f(file);
@@ -230,11 +284,16 @@ ExternalScan scanExternal()
 
     // Modrinth App
     QString mdir = Config::get().value("modrinth_dir").toString();
-    if (mdir.isEmpty() || !QFileInfo::exists(mdir + "/app.db"))
+    if (mdir.isEmpty() || (!QFileInfo::exists(mdir + "/app.db") && !QDir(mdir + "/profiles").exists()))
         mdir = roam + "/ModrinthApp";
-    if (QFileInfo::exists(mdir + "/app.db")) {
+    if (QFileInfo::exists(mdir + "/app.db") || QDir(mdir + "/profiles").exists()) {
         sc.modrinthDir = mdir;
         sc.modrinth = readModrinthProfiles(mdir, &sc.modrinthError);
+        if (sc.modrinth.isEmpty()) {  // plan B: las carpetas de profiles\
+            sc.modrinth = readModrinthFolders(mdir);
+            if (!sc.modrinth.isEmpty() && !sc.modrinthError.isEmpty())
+                sc.modrinthError += QObject::tr(" (se muestran las carpetas de profiles; la version se deduce del registro de la ultima partida)");
+        }
         QSet<QString> linkedPaths;
         auto* list = APPLICATION->instances();
         for (int i = 0; i < list->count(); ++i) {

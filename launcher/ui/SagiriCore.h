@@ -18,6 +18,7 @@
 #include <QDateTime>
 #include <QCheckBox>
 #include <QLabel>
+#include <QMenu>
 #include <QPointer>
 #include <QImage>
 #include <QRectF>
@@ -238,6 +239,57 @@ class SettingsButton : public QPushButton {
    private:
     QVariantAnimation* m_anim = nullptr;
     qreal m_p = 0;
+};
+
+// Menu pequeno en forma de tarjeta (adaptado de Uiverse.io, ver SagiriCore.cpp). Usa los colores del tema.
+class CardMenu : public QMenu {
+   public:
+    explicit CardMenu(QWidget* parent = nullptr);
+    void setDanger(QAction* a) { a->setProperty("danger", true); }    // al pasar el raton se pone rojo
+    void setSpecial(QAction* a) { a->setProperty("special", true); }  // se mantiene con el color de acento
+
+   protected:
+    void paintEvent(QPaintEvent* e) override;
+    void leaveEvent(QEvent* e) override;
+
+   private:
+    void hoverTo(QAction* a);
+    QVariantAnimation* m_anim = nullptr;
+    QAction* m_cur = nullptr;
+    QAction* m_prev = nullptr;
+    qreal m_t = 1.0;
+};
+
+// Boton principal (azul) con borde, esquinas redondas y cambio de color suave. Adaptado de Uiverse.io (ver SagiriCore.cpp).
+class PrimaryButton : public QPushButton {
+   public:
+    explicit PrimaryButton(const QString& text, QWidget* parent = nullptr);
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override { return sizeHint(); }
+
+   protected:
+    void paintEvent(QPaintEvent* e) override;
+    void enterEvent(QEnterEvent* e) override;
+    void leaveEvent(QEvent* e) override;
+
+   private:
+    QVariantAnimation* m_anim = nullptr;
+    qreal m_h = 0;
+};
+
+// Boton redondo con la foto del perfil.
+class RoundAvatarButton : public QPushButton {
+   public:
+    explicit RoundAvatarButton(QWidget* parent = nullptr);
+
+   protected:
+    void paintEvent(QPaintEvent* e) override;
+    void enterEvent(QEnterEvent* e) override;
+    void leaveEvent(QEvent* e) override;
+
+   private:
+    QVariantAnimation* m_anim = nullptr;
+    qreal m_h = 0;
 };
 
 // Etiqueta con reborde de cristal (avisos y estado).

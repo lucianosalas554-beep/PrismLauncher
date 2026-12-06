@@ -10,6 +10,8 @@
 #include <QRadialGradient>
 #include <QEasingCurve>
 #include <vector>
+#include <QMenu>
+#include <QFontMetricsF>
 #include <QGraphicsOpacityEffect>
 #include <QMainWindow>
 #include <QDialog>
@@ -264,6 +266,11 @@ QCheckBox[switch="true"] { spacing:12px; }
 QCheckBox[switch="true"]::indicator, QCheckBox[switch="true"]::indicator:unchecked, QCheckBox[switch="true"]::indicator:checked { width:58px; height:28px; image:none; background:transparent; border:0; }
 QCheckBox[uicheck="true"] { spacing:10px; padding:5px; }
 QCheckBox[uicheck="true"]::indicator, QCheckBox[uicheck="true"]::indicator:unchecked, QCheckBox[uicheck="true"]::indicator:checked { width:20px; height:20px; image:none; background:transparent; border:0; }
+QMenu#cardMenu { background:transparent; border:0; padding:16px 10px; }
+QMenu#cardMenu::item { padding:6px 12px 6px 42px; margin:3px 0; background:transparent; border-radius:6px; }
+QMenu#cardMenu::item:selected { background:transparent; }
+QMenu#cardMenu::separator { height:2px; margin:6px 0; background:transparent; }
+QMenu#cardMenu::right-arrow { image:none; width:0; }
 QToolTip { background:@SOLID; color:@TEXT; border:1px solid @LINE; padding:4px; }
 )QSS";
     {
@@ -590,7 +597,7 @@ QIcon appIcon()
 
 QPushButton* makeButton(QWidget* parent, const QString& text, bool primary, const std::function<void()>& fn, const QString& iconName)
 {
-    auto* b = new QPushButton(text, parent);
+    QPushButton* b = primary ? new PrimaryButton(text, parent) : new QPushButton(text, parent);
     b->setProperty("primary", primary);
     b->setCursor(Qt::PointingHandCursor);
     if (!iconName.isEmpty()) {
@@ -1349,7 +1356,7 @@ void SettingsButton::paintEvent(QPaintEvent*)
     const QColor ring = isChecked() ? QColor(255, 255, 255, 235) : t.accent.lighter(175);
     p.setPen(QPen(ring, 2 * s));
     p.setBrush(t.accent);
-    p.drawRoundedRect(box.adjusted(-s, -s, s, s), 10 * s, 10 * s);
+    p.drawRoundedRect(box.adjusted(-s, -s, s, s), 12 * s, 12 * s);
     if (isChecked())
         paintGlassRim(p, all, 12 * s, 0.9);
     // tres barras de 22.5 x 2 px con un punto que se desliza
@@ -1375,6 +1382,253 @@ void SettingsButton::paintEvent(QPaintEvent*)
         p.drawEllipse(c, 1.0, 1.0);
     }
     p.restore();
+}
+
+// ---- menu en forma de tarjeta
+// From Uiverse.io by nazar-gavrylyk - https://uiverse.io/nazar-gavrylyk/terrible-gecko-91
+// MIT License, Copyright (c) nazar-gavrylyk (Nazar)
+// (la forma, el degradado, la animacion al pasar el raton y los grupos con separador son del original; los colores salen del tema)
+CardMenu::CardMenu(QWidget* parent) : QMenu(parent)
+{
+    setObjectName("cardMenu");
+    setAttribute(Qt::WA_TranslucentBackground);
+    setWindowFlag(Qt::FramelessWindowHint);
+    setWindowFlag(Qt::NoDropShadowWindowHint);
+    setMinimumWidth(200);
+    m_anim = new QVariantAnimation(this);
+    m_anim->setStartValue(0.0);
+    m_anim->setEndValue(1.0);
+    m_anim->setDuration(300);
+    m_anim->setEasingCurve(QEasingCurve::OutCubic);  // transition: all .3s ease-out
+    connect(m_anim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        m_t = v.toDouble();
+        update();
+    });
+    connect(this, &QMenu::hovered, this, [this](QAction* a) { hoverTo(a); });
+}
+
+void CardMenu::hoverTo(QAction* a)
+{
+    if (a == m_cur)
+        return;
+    m_prev = m_cur;
+    m_cur = a;
+    m_t = 0.0;
+    m_anim->stop();
+    m_anim->start();
+}
+
+void CardMenu::leaveEvent(QEvent* e)
+{
+    hoverTo(nullptr);
+    QMenu::leaveEvent(e);
+}
+
+void CardMenu::paintEvent(QPaintEvent*)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    const Theme t = Config::get().theme();
+    const QRectF card = QRectF(rect()).adjusted(1, 1, -1, -1);
+    QColor base = t.panel2;
+    base.setAlpha(255);
+    const QColor tail = mixColor(base, t.accent, 0.16);  // del color del panel a un tono con algo de acento (139 grados)
+    QLinearGradient g(card.topLeft(), card.bottomRight());
+    g.setColorAt(0.0, base);
+    g.setColorAt(1.0, tail);
+    p.setPen(QPen(QColor(255, 255, 255, 28), 1.0));
+    p.setBrush(g);
+    p.drawRoundedRect(card, 10, 10);
+
+    QColor line = t.text;
+    line.setAlpha(46);
+    const QColor accentLight = t.accent.lighter(150);
+    QAction* active = activeAction();
+    const QList<QAction*> acts = actions();
+    for (QAction* a : acts) {
+        const QRectF r = QRectF(actionGeometry(a));
+        if (a->isSeparator()) {
+            p.setPen(QPen(line, 1.5));
+            const qreal y = r.center().y();
+            p.drawLine(QPointF(card.left() + 2, y), QPointF(card.right() - 2, y));
+            continue;
+        }
+        const bool danger = a->property("danger").toBool();
+        const bool special = a->property("special").toBool();
+        qreal h = 0.0;
+        if (a == m_cur)
+            h = m_t;
+        else if (a == m_prev)
+            h = 1.0 - m_t;
+        if (a == active && m_cur != active)
+            h = 1.0;  // por si el raton entro sin avisar
+        if (!a->isEnabled())
+            h = 0.0;
+        QRectF rr = r.adjusted(0, 0, 0, 0);
+        rr.translate(1.0 * h, -1.0 * h);  // translate(1px, -1px)
+        if (h > 0.001) {
+            QColor bg = danger ? QColor(142, 42, 42) : (special ? mixColor(base, t.accent, 0.35) : t.accent);
+            bg.setAlphaF(bg.alphaF() * h);
+            p.setPen(Qt::NoPen);
+            p.setBrush(bg);
+            p.drawRoundedRect(rr, 6, 6);
+        }
+        QColor fg = special ? accentLight : t.muted;
+        if (!special)
+            fg = mixColor(t.muted, QColor(255, 255, 255), h);
+        if (!a->isEnabled())
+            fg.setAlpha(110);
+        // icono (19 px) del color del texto
+        const qreal ix = rr.left() + 10, iy = rr.center().y() - 9.5;
+        if (!a->icon().isNull()) {
+            QPixmap pm = a->icon().pixmap(QSize(19, 19), devicePixelRatioF());
+            QPainter ip(&pm);
+            ip.setCompositionMode(QPainter::CompositionMode_SourceIn);
+            ip.fillRect(pm.rect(), fg);
+            ip.end();
+            p.drawPixmap(QPointF(ix, iy), pm);
+        }
+        QFont f = font();
+        f.setWeight(QFont::DemiBold);  // font-weight: 600
+        p.setFont(f);
+        p.setPen(fg);
+        const QRectF tr(rr.left() + 10 + 19 + 10, rr.top(), rr.width() - 10 - 19 - 10 - (a->menu() ? 26 : 10), rr.height());
+        p.drawText(tr, Qt::AlignVCenter | Qt::AlignLeft, QFontMetricsF(f).elidedText(a->text().remove('&'), Qt::ElideRight, tr.width()));
+        if (a->menu()) {  // flecha de submenu
+            p.setPen(QPen(fg, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            const qreal ax = rr.right() - 14, ay = rr.center().y();
+            p.drawPolyline(QPolygonF({ QPointF(ax - 2, ay - 4), QPointF(ax + 2, ay), QPointF(ax - 2, ay + 4) }));
+        }
+    }
+}
+
+// ---- boton principal
+// From Uiverse.io by felipesntr - https://uiverse.io/felipesntr/strange-bobcat-47
+// MIT License, Copyright (c) felipesntr (Felipe Santos)
+// (borde de 2 px, esquinas de .9em, relleno que cambia a un tono mas fuerte en .2 s, icono y texto en negrita centrados)
+PrimaryButton::PrimaryButton(const QString& text, QWidget* parent) : QPushButton(text, parent)
+{
+    setCursor(Qt::PointingHandCursor);
+    m_anim = new QVariantAnimation(this);
+    m_anim->setDuration(200);
+    m_anim->setEasingCurve(QEasingCurve::InOutQuad);  // transition: all ease-in-out .2s
+    connect(m_anim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        m_h = v.toDouble();
+        update();
+    });
+}
+
+QSize PrimaryButton::sizeHint() const
+{
+    QFont f = font();
+    f.setWeight(QFont::DemiBold);
+    const QFontMetrics fm(f);
+    const int em = qMax(12, fm.height() * 4 / 5);
+    const int iconW = icon().isNull() ? 0 : iconSize().width() + (text().isEmpty() ? 0 : 8);
+    const int textW = text().isEmpty() ? 0 : fm.horizontalAdvance(text());
+    const int contentH = qMax(fm.height(), icon().isNull() ? 0 : iconSize().height());
+    return QSize(int(em * 1.0 + iconW + textW + em * 1.2) + 4, int(contentH + em * 0.8 * 2) + 4);
+}
+
+void PrimaryButton::enterEvent(QEnterEvent* e)
+{
+    startTo(m_anim, m_h, 1.0);
+    QPushButton::enterEvent(e);
+}
+
+void PrimaryButton::leaveEvent(QEvent* e)
+{
+    startTo(m_anim, m_h, 0.0);
+    QPushButton::leaveEvent(e);
+}
+
+void PrimaryButton::paintEvent(QPaintEvent*)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    if (!isEnabled())
+        p.setOpacity(0.5);
+    const Theme t = Config::get().theme();
+    const QColor border = t.accent;
+    QColor bg = mixColor(t.accent, t.accent.darker(140), m_h);  // el relleno se oscurece al pasar el raton; el borde no
+    if (isDown())
+        bg = bg.darker(115);
+    const QRectF r = QRectF(rect()).adjusted(1, 1, -1, -1);
+    const qreal radius = qMin(r.height() / 2.0, 14.0);
+    p.setPen(QPen(border, 2.0));
+    p.setBrush(bg);
+    p.drawRoundedRect(r, radius, radius);
+    QFont f = font();
+    f.setWeight(QFont::DemiBold);
+    p.setFont(f);
+    const QFontMetrics fm(f);
+    const int textW = text().isEmpty() ? 0 : fm.horizontalAdvance(text());
+    const int iw = icon().isNull() ? 0 : iconSize().width();
+    const int gap = (iw > 0 && textW > 0) ? 8 : 0;
+    const qreal total = iw + gap + textW;
+    qreal x = (width() - total) / 2.0;
+    if (iw > 0) {
+        QPixmap pm = icon().pixmap(iconSize(), devicePixelRatioF());
+        QPainter ip(&pm);
+        ip.setCompositionMode(QPainter::CompositionMode_SourceIn);
+        ip.fillRect(pm.rect(), t.onAccent);
+        ip.end();
+        p.drawPixmap(QPointF(x, (height() - iconSize().height()) / 2.0), pm);
+        x += iw + gap;
+    }
+    p.setPen(t.onAccent);
+    p.drawText(QRectF(x, 0, textW + 2, height()), Qt::AlignVCenter | Qt::AlignLeft, text());
+}
+
+// ---- foto de perfil redonda
+RoundAvatarButton::RoundAvatarButton(QWidget* parent) : QPushButton(parent)
+{
+    setCursor(Qt::PointingHandCursor);
+    m_anim = new QVariantAnimation(this);
+    m_anim->setDuration(250);
+    m_anim->setEasingCurve(cssCurve(0.25, 0.1, 0.25, 1.0));
+    connect(m_anim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        m_h = v.toDouble();
+        update();
+    });
+}
+
+void RoundAvatarButton::enterEvent(QEnterEvent* e)
+{
+    startTo(m_anim, m_h, 1.0);
+    QPushButton::enterEvent(e);
+}
+
+void RoundAvatarButton::leaveEvent(QEvent* e)
+{
+    startTo(m_anim, m_h, 0.0);
+    QPushButton::leaveEvent(e);
+}
+
+void RoundAvatarButton::paintEvent(QPaintEvent*)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    const Theme t = Config::get().theme();
+    const qreal side = qMin(width(), height());
+    const QRectF all((width() - side) / 2.0, (height() - side) / 2.0, side, side);
+    const QRectF face = all.adjusted(3, 3, -3, -3);
+    QPainterPath clip;
+    clip.addEllipse(face);
+    p.save();
+    p.setClipPath(clip);
+    const QPixmap pm = icon().pixmap(QSize(int(face.width()), int(face.height())), devicePixelRatioF());
+    if (!pm.isNull())
+        p.drawPixmap(face.toRect(), pm);
+    else
+        p.fillRect(face, t.panel2);
+    p.restore();
+    QColor ring = isChecked() ? QColor(255, 255, 255, 230) : t.accent;
+    ring.setAlphaF(isChecked() ? 0.9 : m_h);  // el aro aparece al pasar el raton
+    p.setPen(QPen(ring, 2.0));
+    p.setBrush(Qt::NoBrush);
+    p.drawEllipse(all.adjusted(1, 1, -1, -1));
 }
 
 // ------------------------------------------------------------ render 3D de skins (sin OpenGL)

@@ -104,7 +104,7 @@ QString describe(MinecraftInstance* inst)
 
 QPushButton* action(QWidget* parent, const QString& text, bool primary, const std::function<void()>& fn, const QString& iconName = QString())
 {
-    auto* b = new QPushButton(text, parent);
+    QPushButton* b = primary ? new Sagiri::PrimaryButton(text, parent) : new QPushButton(text, parent);
     b->setProperty("primary", primary);
     b->setCursor(Qt::PointingHandCursor);
     if (!iconName.isEmpty()) {
@@ -522,7 +522,7 @@ QPixmap BloqueWindow::avatar(int px) const
     if (cfg.value("avatar_mode", "skin").toString() == "file" && QFileInfo::exists(path)) {
         const QPixmap pm(path);
         if (!pm.isNull())
-            return Sagiri::roundedPixmap(pm, px, px, px / 4);
+            return Sagiri::roundedPixmap(pm, px, px, px / 2);
     }
     if (auto acc = APPLICATION->accounts()->defaultAccount()) {
         QImage tex;
@@ -534,13 +534,13 @@ QPixmap BloqueWindow::avatar(int px) const
             fp.drawImage(0, 0, tex, 40, 8, 8, 8);   // capa externa (sombrero)
             fp.end();
             QPixmap pm = QPixmap::fromImage(face.scaled(px * 2, px * 2, Qt::IgnoreAspectRatio, Qt::FastTransformation));
-            QPixmap out = Sagiri::roundedPixmap(pm, px * 2, px * 2, px / 2);
+            QPixmap out = Sagiri::roundedPixmap(pm, px * 2, px * 2, px);
             out.setDevicePixelRatio(2.0);
             return out;
         }
         const QPixmap face = acc->getFace(px, px);
         if (!face.isNull())
-            return Sagiri::roundedPixmap(face, px, px, px / 4);
+            return Sagiri::roundedPixmap(face, px, px, px / 2);
     }
     return Sagiri::icon("user", Qt::white, px).pixmap(px, px);
 }
@@ -1208,9 +1208,8 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     m_rail->addButton(settingsBtn, PageSettings);
     connect(settingsBtn, &QPushButton::clicked, this, [this]() { go(PageSettings); });
     rl->addWidget(settingsBtn);
-    m_avatarBtn = new QPushButton(rail);
-    m_avatarBtn->setProperty("rail", true);
-    m_avatarBtn->setCursor(Qt::PointingHandCursor);
+    m_avatarBtn = new Sagiri::RoundAvatarButton(rail);
+    m_avatarBtn->setFixedSize(40, 40);
     m_avatarBtn->setIconSize(QSize(34, 34));
     connect(m_avatarBtn, &QPushButton::clicked, this, [this]() { showProfileMenu(); });
     rl->addWidget(m_avatarBtn);
@@ -1452,7 +1451,7 @@ QString BloqueWindow::pickInstance()
         toast(tr("No hay instancias: crea una primero."));
         return QString();
     }
-    QMenu menu(this);
+    Sagiri::CardMenu menu(this);
     for (const auto& x : all) {
         QAction* a = menu.addAction(x.icon, x.name);
         a->setData(x.id);
@@ -1487,10 +1486,13 @@ void BloqueWindow::updateAccount()
 
 void BloqueWindow::showProfileMenu()
 {
-    QMenu menu(this);
+    Sagiri::CardMenu menu(this);
     QAction* view = menu.addAction(Sagiri::icon("user", Qt::white, 18), tr("Ver perfil"));
     QAction* add = menu.addAction(Sagiri::icon("plus", Qt::white, 18), tr("Anadir cuenta de Microsoft"));
-    QMenu* sw = menu.addMenu(Sagiri::icon("check", Qt::white, 18), tr("Cambiar de cuenta"));
+    auto* sw = new Sagiri::CardMenu(&menu);
+    sw->setTitle(tr("Cambiar de cuenta"));
+    sw->setIcon(Sagiri::icon("check", Qt::white, 18));
+    menu.addMenu(sw);
     auto* accs = APPLICATION->accounts();
     for (int i = 0; i < accs->count(); ++i) {
         QAction* a = sw->addAction(QIcon(accs->at(i)->getFace(28, 28)), accs->at(i)->profileName());
@@ -1498,6 +1500,7 @@ void BloqueWindow::showProfileMenu()
     }
     menu.addSeparator();
     QAction* out = menu.addAction(Sagiri::icon("trash", Qt::white, 18), tr("Quitar esta cuenta"));
+    menu.setDanger(out);
     const QPoint where = m_avatarBtn->mapToGlobal(QPoint(m_avatarBtn->width() + 6, m_avatarBtn->height() - menu.sizeHint().height()));
     QAction* chosen = menu.exec(where);
     if (!chosen)
@@ -1536,11 +1539,11 @@ void BloqueWindow::rebuildRail()
     for (const auto& x : items) {
         if (n++ >= 5)
             break;
-        auto* b = new QPushButton();
+        auto* b = new Sagiri::RailButton();
         b->setProperty("rail", true);
         b->setCursor(Qt::PointingHandCursor);
         b->setToolTip(x.name);
-        b->setIcon(QIcon(Sagiri::roundedPixmap(x.icon.pixmap(32, 32), 32, 32, 8)));
+        b->setIcon(QIcon(Sagiri::roundedPixmap(x.icon.pixmap(32, 32), 32, 32, 10)));
         b->setIconSize(QSize(32, 32));
         const QString id = x.id;
         connect(b, &QPushButton::clicked, this, [this, id]() { openInstance(id); });
@@ -1678,12 +1681,14 @@ void BloqueWindow::rebuildLibrary()
             connect(c, &Sagiri::LinkCard::clicked, this, [this, id]() { openInstance(id); });
             c->setContextMenuPolicy(Qt::CustomContextMenu);
             connect(c, &QWidget::customContextMenuRequested, this, [this, id, c](const QPoint& pos) {
-                QMenu menu(this);
+                Sagiri::CardMenu menu(this);
                 QAction* play = menu.addAction(Sagiri::icon("play", Qt::white, 18), tr("Jugar"));
                 QAction* open = menu.addAction(Sagiri::icon("box", Qt::white, 18), tr("Abrir instancia"));
                 QAction* folder = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Abrir carpeta"));
                 QAction* icon = menu.addAction(Sagiri::icon("image", Qt::white, 18), tr("Cambiar icono"));
+                menu.addSeparator();
                 QAction* del = menu.addAction(Sagiri::icon("trash", Qt::white, 18), tr("Eliminar"));
+                menu.setDanger(del);
                 QAction* chosen = menu.exec(c->mapToGlobal(pos));
                 if (chosen == play)
                     launch(id);

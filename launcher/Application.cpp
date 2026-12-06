@@ -729,6 +729,21 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
 
         // Language
         m_settings->registerSetting("Language", QString());
+        // Bloque: elegir el idioma automaticamente segun el sistema (idioma automatico del sistema)
+        if (m_settings->get("Language").toString().isEmpty()) {
+            const QString sys = QLocale::system().name();  // por ejemplo es_AR
+            const QString lang = sys.section('_', 0, 0).toLower();
+            QString key = sys;
+            if (lang == "es")
+                key = "es_ES";
+            else if (lang == "pt")
+                key = (sys == "pt_PT") ? "pt_PT" : "pt_BR";
+            else if (lang == "zh")
+                key = (sys.contains("TW") || sys.contains("HK")) ? "zh_TW" : "zh_CN";
+            else if (key.isEmpty() || key == "C")
+                key = "en_US";
+            m_settings->set("Language", key);
+        }
         m_settings->registerSetting("UseSystemLocale", false);
 
         // Console
