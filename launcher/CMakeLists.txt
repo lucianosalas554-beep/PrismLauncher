@@ -815,6 +815,8 @@ SET(LAUNCHER_SOURCES
     ui/SagiriPages.h
     ui/SagiriPages.cpp
     ui/SagiriIcon.h
+    ui/SagiriLaunchers.h
+    ui/SagiriLaunchers.cpp
     ui/InstanceWindow.h
     ui/InstanceWindow.cpp
     ui/ViewLogWindow.h
@@ -1285,6 +1287,7 @@ target_link_libraries(Launcher_logic
     Qt${QT_VERSION_MAJOR}::Widgets
     Qt${QT_VERSION_MAJOR}::NetworkAuth
     Qt${QT_VERSION_MAJOR}::OpenGL
+    Qt${QT_VERSION_MAJOR}::Sql
     ${Launcher_QT_DBUS}
     ${Launcher_QT_LIBS}
 )
@@ -1500,6 +1503,7 @@ endif()
 set_source_files_properties(ui/BloqueWindow.cpp ui/dialogs/skins/edit/SkinEditorDialog.cpp ui/dialogs/skins/SkinManageDialog.cpp PROPERTIES COMPILE_OPTIONS "${BLOQUE_NOWERR}")
 set_source_files_properties(ui/SagiriCore.cpp PROPERTIES COMPILE_OPTIONS "${BLOQUE_NOWERR}")
 set_source_files_properties(ui/SagiriPages.cpp PROPERTIES COMPILE_OPTIONS "${BLOQUE_NOWERR}")
+set_source_files_properties(ui/SagiriLaunchers.cpp PROPERTIES COMPILE_OPTIONS "${BLOQUE_NOWERR}")
 
 # NOTE: Universal macOS builds (i.e., `CMAKE_OSX_ARCHITECTURES="x86_64;arm64") emit benign warnings for duplicate libraries
 # lld-link on Windows fails warns with `found both wWinMain and WinMain; using latter`

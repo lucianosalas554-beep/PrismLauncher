@@ -16,6 +16,7 @@
 
 class InstancePage;
 class MainWindow;
+class OtherLaunchersPage;
 class SkinsPage;
 class QButtonGroup;
 class QCheckBox;
@@ -40,7 +41,7 @@ class BloqueWindow : public QMainWindow {
     void resizeEvent(QResizeEvent* e) override;
 
    private:
-    enum Page { PageLibrary = 0, PageDiscover = 1, PageSkins = 2, PageVideos = 3, PageAccount = 4, PageSettings = 5, PageInstance = 6, PageDownloads = 7 };
+    enum Page { PageLibrary = 0, PageDiscover = 1, PageSkins = 2, PageVideos = 3, PageAccount = 4, PageSettings = 5, PageInstance = 6, PageDownloads = 7, PageOthers = 8 };
 
     QWidget* makeLibrary();
     QWidget* makeDiscover();
@@ -55,6 +56,7 @@ class BloqueWindow : public QMainWindow {
     void updateCrumb();
     void updateNavButtons();
     void updateStatus();
+    void checkOthers();
     void updateDownloadsButton();
     void applyTheme();
     void refresh();
@@ -95,6 +97,10 @@ class BloqueWindow : public QMainWindow {
     QPushButton* m_fwdBtn = nullptr;
     QPushButton* m_avatarBtn = nullptr;
     QPushButton* m_dlBtn = nullptr;
+    OtherLaunchersPage* m_others = nullptr;
+    QWidget* m_othersBanner = nullptr;
+    QLabel* m_othersText = nullptr;
+    int m_othersPending = 0;
     QTimer m_statusTimer;
     QTimer m_resizeTimer;
     QList<QPair<int, QString>> m_hist;

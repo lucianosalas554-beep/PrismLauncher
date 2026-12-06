@@ -11,6 +11,8 @@
 #include <QList>
 #include <QMap>
 #include <QWidget>
+
+#include "SagiriLaunchers.h"
 #include <functional>
 
 #include "minecraft/auth/MinecraftAccount.h"
@@ -51,6 +53,7 @@ class InstancePage : public QWidget {
 
    private:
     void reloadContent();
+    void loadEmbedded();
     void addRow(const QString& path, const QString& kind);
     void applyFilter();
     void lookupHashes();
@@ -174,4 +177,24 @@ class CreateInstanceDialog : public QDialog {
     QCheckBox* m_snap = nullptr;
     QLabel* m_status = nullptr;
     QHash<QString, QJsonArray> m_idx;
+};
+
+// Pagina "Otros launchers": muestra instancias de Prism Launcher, PolyMC y Modrinth App sin copiar archivos.
+class OtherLaunchersPage : public QWidget {
+    Q_OBJECT
+   public:
+    explicit OtherLaunchersPage(QWidget* parent = nullptr);
+    void rescan();
+    int pending() const { return m_scan.pending(); }
+
+   signals:
+    void changed();
+    void toast(const QString& text);
+
+   private:
+    void rebuild();
+    void linkAll();
+    Sagiri::ExternalScan m_scan;
+    QVBoxLayout* m_list = nullptr;
+    QLabel* m_info = nullptr;
 };

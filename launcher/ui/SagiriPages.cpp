@@ -27,6 +27,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QInputDialog>
+#include <QJsonValue>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QSet>
@@ -48,6 +49,7 @@
 #include "BaseInstance.h"
 #include "InstanceList.h"
 #include "SagiriCore.h"
+#include "archive/ArchiveReader.h"
 #include "icons/IconList.h"
 #include "minecraft/MinecraftInstance.h"
 #include "minecraft/PackProfile.h"
@@ -451,6 +453,7 @@ void InstancePage::reloadContent()
         addRow(f.first, f.second);
     applyFilter();
     lookupHashes();
+    loadEmbedded();
 }
 
 void InstancePage::applyFilter()
@@ -467,6 +470,149 @@ void InstancePage::applyFilter()
             ++shown;
     }
     m_count->setText(tr("%1 proyectos").arg(shown));
+}
+
+namespace {
+struct JarInfo {
+    QByteArray icon;
+    QString name, author;
+};
+
+// Lee el icono, el nombre y el autor que el propio mod trae dentro (Fabric, Quilt, Forge, NeoForge y Forge antiguo).
+JarInfo readJarInfo(const QString& path)
+{
+    JarInfo info;
+    MMCZip::ArchiveReader zip(path);
+    auto read = [&zip](const QString& n) -> QByteArray {
+        if (auto r = zip.readFile(n); r)
+            return r.value();
+        return QByteArray();
+    };
+    auto pickIcon = [](const QJsonValue& v) -> QString {
+        if (v.isString())
+            return v.toString();
+        if (v.isObject()) {
+            const QJsonObject o = v.toObject();
+            int best = -1;
+            QString out;
+            for (auto it = o.begin(); it != o.end(); ++it) {
+                const int sz = it.key().toInt();
+                if (sz > best) {
+                    best = sz;
+                    out = it.value().toString();
+                }
+            }
+            return out;
+        }
+        return QString();
+    };
+    QString iconPath;
+    QByteArray raw = read("fabric.mod.json");
+    if (!raw.isEmpty()) {
+        const QJsonObject o = QJsonDocument::fromJson(raw).object();
+        info.name = o.value("name").toString();
+        iconPath = pickIcon(o.value("icon"));
+        const QJsonArray au = o.value("authors").toArray();
+        if (!au.isEmpty())
+            info.author = au.first().isString() ? au.first().toString() : au.first().toObject().value("name").toString();
+    }
+    if (iconPath.isEmpty() && info.name.isEmpty()) {
+        raw = read("quilt.mod.json");
+        if (!raw.isEmpty()) {
+            const QJsonObject md = QJsonDocument::fromJson(raw).object().value("quilt_loader").toObject().value("metadata").toObject();
+            info.name = md.value("name").toString();
+            iconPath = pickIcon(md.value("icon"));
+            const QJsonObject contrib = md.value("contributors").toObject();
+            if (!contrib.isEmpty())
+                info.author = contrib.begin().key();
+        }
+    }
+    if (iconPath.isEmpty() && info.name.isEmpty()) {
+        raw = read("META-INF/neoforge.mods.toml");
+        if (raw.isEmpty())
+            raw = read("META-INF/mods.toml");
+        if (!raw.isEmpty()) {
+            const QString text = QString::fromUtf8(raw);
+            auto grab = [&text](const QString& key) {
+                const QRegularExpressionMatch m = QRegularExpression(key + "\\s*=\\s*[\"']([^\"'\\r\\n]+)[\"']").match(text);
+                return m.hasMatch() ? m.captured(1).trimmed() : QString();
+            };
+            iconPath = grab("logoFile");
+            info.name = grab("displayName");
+            info.author = grab("authors");
+        }
+    }
+    if (iconPath.isEmpty() && info.name.isEmpty()) {
+        raw = read("mcmod.info");
+        if (!raw.isEmpty()) {
+            const QJsonDocument d = QJsonDocument::fromJson(raw);
+            QJsonObject o = d.isArray() ? d.array().first().toObject() : d.object().value("modList").toArray().first().toObject();
+            info.name = o.value("name").toString();
+            iconPath = o.value("logoFile").toString();
+            const QJsonArray au = o.value("authorList").toArray();
+            if (!au.isEmpty())
+                info.author = au.first().toString();
+        }
+    }
+    QByteArray png;
+    if (!iconPath.isEmpty()) {
+        while (iconPath.startsWith('/'))
+            iconPath.remove(0, 1);
+        png = read(iconPath);
+    }
+    if (png.isEmpty())
+        png = read("pack.png");
+    if (png.isEmpty())
+        png = read("logo.png");
+    info.icon = png;
+    return info;
+}
+}  // namespace
+
+void InstancePage::loadEmbedded()
+{
+    QStringList paths;
+    for (auto* f : m_frames) {
+        const QString p = f->property("path").toString();
+        if (QFileInfo(p).isFile())
+            paths << p;
+    }
+    if (paths.isEmpty())
+        return;
+    const int token = m_token;
+    auto* watcher = new QFutureWatcher<QMap<QString, JarInfo>>(this);
+    connect(watcher, &QFutureWatcher<QMap<QString, JarInfo>>::finished, this, [this, watcher, token]() {
+        const QMap<QString, JarInfo> infos = watcher->result();
+        watcher->deleteLater();
+        if (token != m_token)
+            return;
+        for (auto* f : m_frames) {
+            const QString p = f->property("path").toString();
+            if (!infos.contains(p) || f->property("fromModrinth").toBool())
+                continue;
+            const JarInfo& ji = infos.value(p);
+            QPixmap pm;
+            if (!ji.icon.isEmpty() && pm.loadFromData(ji.icon)) {
+                if (auto* ic = f->findChild<QLabel*>("rowIcon"))
+                    ic->setPixmap(Sagiri::roundedPixmap(pm, 48, 48, 10));
+            }
+            if (!ji.name.isEmpty()) {
+                if (auto* t = f->findChild<QLabel*>("rowTitle"))
+                    t->setText(QString("<b>%1</b>").arg(ji.name.toHtmlEscaped()));
+                f->setProperty("name", ji.name.toLower());
+            }
+            if (!ji.author.isEmpty()) {
+                if (auto* s = f->findChild<QLabel*>("rowSub"))
+                    s->setText(tr("por %1").arg(ji.author));
+            }
+        }
+    });
+    watcher->setFuture(QtConcurrent::run([paths]() {
+        QMap<QString, JarInfo> m;
+        for (const QString& p : paths)
+            m.insert(p, readJarInfo(p));
+        return m;
+    }));
 }
 
 void InstancePage::lookupHashes()
@@ -559,6 +705,7 @@ void InstancePage::applyHashes(const QMap<QString, QString>& hashes, int token)
                 const QJsonObject p = projects.value(it.value());
                 if (p.isEmpty())
                     continue;
+                f->setProperty("fromModrinth", true);
                 if (auto* t = f->findChild<QLabel*>("rowTitle"))
                     t->setText(QString("<b>%1</b>").arg(p.value("title").toString().toHtmlEscaped()));
                 f->setProperty("name", p.value("title").toString().toLower());
@@ -680,7 +827,7 @@ SkinsPage::SkinsPage(QWidget* parent) : QWidget(parent)
     left->addWidget(m_tag, 0, Qt::AlignHCenter);
     QWidget* previewWidget = nullptr;
     if (SkinOpenGLWindow::hasOpenGL()) {
-        m_preview = new SkinOpenGLWindow(this, Sagiri::Config::get().theme().panel2);
+        m_preview = new SkinOpenGLWindow(this, Sagiri::Config::get().theme().bg);
         previewWidget = QWidget::createWindowContainer(m_preview, this);
     } else {
         m_previewLabel = new QLabel(this);
@@ -1567,4 +1714,171 @@ void CreateInstanceDialog::accept()
     }
     APPLICATION->instances()->loadList();
     QDialog::accept();
+}
+
+// ================================================================= OtherLaunchersPage
+OtherLaunchersPage::OtherLaunchersPage(QWidget* parent) : QWidget(parent)
+{
+    auto* v = new QVBoxLayout(this);
+    v->setContentsMargins(0, 0, 0, 0);
+    v->setSpacing(12);
+    auto* head = new QHBoxLayout();
+    head->addWidget(new QLabel(tr("<h1>Otros launchers</h1>")), 1);
+    head->addWidget(Sagiri::makeButton(this, tr("Buscar de nuevo"), false, [this]() { rescan(); }, "search"));
+    head->addWidget(Sagiri::makeButton(this, tr("Elegir carpeta..."), false, [this]() {
+        const QString dir = QFileDialog::getExistingDirectory(this, tr("Carpeta de otro launcher (instancias de Prism/PolyMC o datos de Modrinth App)"));
+        if (dir.isEmpty())
+            return;
+        auto& cfg = Sagiri::Config::get();
+        if (QFileInfo::exists(QDir(dir).filePath("app.db"))) {
+            cfg.setValue("modrinth_dir", dir);
+        } else {
+            QStringList l = cfg.value("extra_prism_dirs").toStringList();
+            if (!l.contains(dir))
+                l << dir;
+            cfg.setValue("extra_prism_dirs", l);
+        }
+        rescan();
+    }, "folder"));
+    head->addWidget(Sagiri::makeButton(this, tr("Vincular todo"), true, [this]() { linkAll(); }, "plus"));
+    v->addLayout(head);
+    m_info = new QLabel(this);
+    m_info->setWordWrap(true);
+    m_info->setStyleSheet("color:#9aa7c7;");
+    v->addWidget(m_info);
+    auto* host = new QWidget();
+    m_list = new QVBoxLayout(host);
+    m_list->setContentsMargins(0, 0, 0, 0);
+    m_list->setSpacing(10);
+    v->addWidget(wrapScroll(host), 1);
+}
+
+void OtherLaunchersPage::rescan()
+{
+    m_scan = Sagiri::scanExternal();
+    rebuild();
+}
+
+void OtherLaunchersPage::linkAll()
+{
+    int ok = 0;
+    QStringList errors;
+    for (const auto& d : m_scan.prismDirs) {
+        if (!d.added) {
+            Sagiri::addPrismDir(d.dir);
+            ok += d.count;
+        }
+    }
+    for (const auto& m : m_scan.modrinth) {
+        if (m.linked)
+            continue;
+        const QString err = Sagiri::linkModrinthProfile(m);
+        if (err.isEmpty())
+            ++ok;
+        else
+            errors << m.name + ": " + err;
+    }
+    emit toast(errors.isEmpty() ? tr("Listo: %1 instancias disponibles.").arg(ok) : tr("%1 listas, %2 con problemas: %3").arg(ok).arg(errors.size()).arg(errors.first()));
+    emit changed();
+    rescan();
+}
+
+void OtherLaunchersPage::rebuild()
+{
+    Sagiri::clearLayout(m_list);
+    m_info->setText(tr("Prism Launcher y PolyMC: sus instancias se muestran aqui directamente desde su carpeta, sin copiar nada. "
+                       "Modrinth App: se crea una instancia enlazada a la carpeta de cada perfil (los mods y mundos son los mismos). "
+                       "Si borras una instancia enlazada solo se quita el enlace."));
+    auto section = [this](const QString& title) {
+        auto* l = new QLabel(QString("<h2>%1</h2>").arg(title.toHtmlEscaped()));
+        m_list->addWidget(l);
+    };
+    int idx = 0;
+    section(tr("Prism Launcher y PolyMC"));
+    if (m_scan.prismDirs.isEmpty()) {
+        auto* none = new QLabel(tr("No encontre carpetas de instancias de otros launchers. Usa \"Elegir carpeta...\" si estan en otro lugar."));
+        none->setStyleSheet("color:#9aa7c7;");
+        m_list->addWidget(none);
+    }
+    for (const auto& d : m_scan.prismDirs) {
+        auto* f = new Sagiri::GlassFrame();
+        f->setObjectName("card");
+        auto* h = new QHBoxLayout(f);
+        h->setContentsMargins(16, 12, 16, 12);
+        auto* col = new QVBoxLayout();
+        col->addWidget(new QLabel(QString("<b>%1</b> - %2").arg(d.source.toHtmlEscaped(), tr("%1 instancias").arg(d.count)), f));
+        auto* path = new QLabel(QDir::toNativeSeparators(d.dir), f);
+        path->setStyleSheet("color:#9aa7c7;");
+        col->addWidget(path);
+        h->addLayout(col, 1);
+        auto* sw = new Sagiri::SwitchBox(tr("Mostrar en SagiriPrism"), f);
+        sw->setChecked(d.added);
+        const QString dir = d.dir;
+        connect(sw, &QCheckBox::toggled, this, [this, dir](bool on) {
+            if (on)
+                Sagiri::addPrismDir(dir);
+            else
+                Sagiri::removePrismDir(dir);
+            emit changed();
+            emit toast(on ? tr("Instancias anadidas a tu biblioteca.") : tr("Instancias quitadas de tu biblioteca (los archivos no se tocan)."));
+        });
+        h->addWidget(sw);
+        m_list->addWidget(f);
+        Sagiri::fadeIn(f, qMin(idx++ * 40, 300));
+    }
+    section(tr("Modrinth App"));
+    if (m_scan.modrinthDir.isEmpty()) {
+        auto* none = new QLabel(tr("No encontre la app de Modrinth. Usa \"Elegir carpeta...\" y elige su carpeta de datos (la que tiene app.db)."));
+        none->setStyleSheet("color:#9aa7c7;");
+        m_list->addWidget(none);
+    } else {
+        auto* where = new QLabel(tr("Datos de Modrinth: %1").arg(QDir::toNativeSeparators(m_scan.modrinthDir)));
+        where->setStyleSheet("color:#9aa7c7;");
+        m_list->addWidget(where);
+    }
+    if (!m_scan.modrinthError.isEmpty()) {
+        auto* err = new QLabel(m_scan.modrinthError);
+        err->setWordWrap(true);
+        err->setStyleSheet("color:#ff8a80;");
+        m_list->addWidget(err);
+    }
+    for (const auto& m : m_scan.modrinth) {
+        auto* f = new Sagiri::GlassFrame();
+        f->setObjectName("card");
+        auto* h = new QHBoxLayout(f);
+        h->setContentsMargins(16, 12, 16, 12);
+        h->setSpacing(14);
+        auto* ic = new QLabel(f);
+        ic->setFixedSize(48, 48);
+        ic->setPixmap(Sagiri::icon("box", QColor(255, 255, 255, 150), 30).pixmap(30, 30));
+        ic->setAlignment(Qt::AlignCenter);
+        ic->setStyleSheet("background:rgba(255,255,255,0.07);border-radius:10px;");
+        const QImage img(m.iconPath);
+        if (!m.iconPath.isEmpty() && !img.isNull())
+            ic->setPixmap(Sagiri::roundedPixmap(QPixmap::fromImage(img), 48, 48, 10));
+        h->addWidget(ic);
+        auto* col = new QVBoxLayout();
+        col->addWidget(new QLabel(QString("<b>%1</b>").arg(m.name.toHtmlEscaped()), f));
+        QString sub = (m.loader.isEmpty() ? QString("vanilla") : m.loader) + " " + m.mc;
+        auto* subL = new QLabel(sub.trimmed(), f);
+        subL->setStyleSheet("color:#9aa7c7;");
+        col->addWidget(subL);
+        h->addLayout(col, 1);
+        if (m.linked) {
+            auto* done = new QLabel(tr("Ya esta en tu biblioteca"), f);
+            done->setStyleSheet("color:#9aa7c7;");
+            h->addWidget(done);
+        } else {
+            const Sagiri::ExternalInstance copy = m;
+            h->addWidget(Sagiri::makeButton(f, tr("Vincular"), true, [this, copy]() {
+                const QString err = Sagiri::linkModrinthProfile(copy);
+                emit toast(err.isEmpty() ? tr("\"%1\" vinculada.").arg(copy.name) : err);
+                emit changed();
+                rescan();
+            }, "plus"));
+        }
+        m_list->addWidget(f);
+        Sagiri::fadeIn(f, qMin(idx++ * 40, 300));
+    }
+    m_list->addStretch(1);
 }

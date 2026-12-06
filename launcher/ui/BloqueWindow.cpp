@@ -57,6 +57,7 @@
 #include "InstanceImportTask.h"
 #include "InstanceList.h"
 #include "SagiriCore.h"
+#include "SagiriLaunchers.h"
 #include "SagiriPages.h"
 #include "icons/IconList.h"
 #include "minecraft/MinecraftInstance.h"
@@ -577,12 +578,27 @@ void BloqueWindow::deleteInstance(const QString& id)
         toast(tr("No se puede eliminar una instancia que esta abierta."));
         return;
     }
+    const QString root = inst->instanceRoot();
+    const bool linked = QFileInfo::exists(QDir(root).filePath("sagiri-link.txt"));
+    QString ownBase = APPLICATION->settings()->get("InstanceDir").toString();
+    if (QDir::isRelativePath(ownBase))
+        ownBase = QDir(APPLICATION->dataRoot()).absoluteFilePath(ownBase);
+    const bool foreign = !linked && !QDir(root).canonicalPath().startsWith(QDir(ownBase).canonicalPath());
+    QString extra;
+    if (linked)
+        extra = tr("\n\nEsta instancia esta enlazada con otro launcher: solo se quitara el enlace, tus archivos originales NO se borran.");
+    else if (foreign)
+        extra = tr("\n\nEsta instancia esta en la carpeta de otro launcher: se borrara tambien alli.");
     const auto r = CustomMessageBox::selectable(this, tr("Eliminar instancia"),
-                                                tr("Vas a eliminar \"%1\" y todos sus archivos (mundos, mods, ajustes).\n\nSeguro que quieres continuar?").arg(inst->name()),
+                                                tr("Vas a eliminar \"%1\" y todos sus archivos (mundos, mods, ajustes).\n\nSeguro que quieres continuar?").arg(inst->name()) + extra,
                                                 QMessageBox::Warning, QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
                        ->exec();
     if (r != QMessageBox::Yes)
         return;
+    if (linked) {  // se quita primero el enlace: asi nunca se borran los archivos del otro launcher
+        Sagiri::unlinkIfLink(QDir(root).filePath("minecraft"));
+        Sagiri::unlinkIfLink(QDir(root).filePath(".minecraft"));
+    }
     if (!APPLICATION->instances()->trashInstance(id))
         APPLICATION->instances()->deleteInstance(id);
     toast(tr("Instancia eliminada."));
@@ -1217,6 +1233,14 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     m_instPage = new InstancePage();
     m_pages->addWidget(m_instPage);      // 6
     m_pages->addWidget(new DownloadsPage());  // 7
+    m_others = new OtherLaunchersPage();
+    m_pages->addWidget(m_others);  // 8
+    connect(m_others, &OtherLaunchersPage::toast, this, [this](const QString& t) { toast(t); });
+    connect(m_others, &OtherLaunchersPage::changed, this, [this]() {
+        refresh();
+        QTimer::singleShot(600, this, [this]() { checkOthers(); });
+    });
+    QTimer::singleShot(1500, this, [this]() { checkOthers(); });  // busca instancias de otros launchers al iniciar
 
     connect(m_instPage, &InstancePage::backRequested, this, [this]() { go(PageLibrary); });
     connect(m_instPage, &InstancePage::playRequested, this, [this](const QString& id) { launch(id); });
@@ -1309,6 +1333,8 @@ void BloqueWindow::go(int page, bool record)
         loadFeed(m_vidTabs->checkedId() < 0 ? 0 : m_vidTabs->checkedId());
     if (page == PageLibrary)
         rebuildLibrary();
+    if (page == PageOthers)
+        m_others->rescan();
 }
 
 void BloqueWindow::restoreEntry(const QPair<int, QString>& e)
@@ -1344,9 +1370,9 @@ void BloqueWindow::updateNavButtons()
 
 void BloqueWindow::updateCrumb()
 {
-    static const char* names[8] = { "Inicio", "Descubrir contenido", "Selector de skin", "Videos y noticias", "Cuenta", "Configuracion", "", "Descargas" };
-    static const char* icons[8] = { "play", "store", "shirt", "video", "user", "gear", "box", "download" };
-    const int p = qBound(0, m_pages->currentIndex(), 7);
+    static const char* names[9] = { "Inicio", "Descubrir contenido", "Selector de skin", "Videos y noticias", "Cuenta", "Configuracion", "", "Descargas", "Otros launchers" };
+    static const char* icons[9] = { "play", "store", "shirt", "video", "user", "gear", "box", "download", "box" };
+    const int p = qBound(0, m_pages->currentIndex(), 8);
     QString text = tr(names[p]);
     if (p == PageInstance) {
         if (auto* inst = APPLICATION->instances()->getInstanceById(m_curInst))
@@ -1355,6 +1381,26 @@ void BloqueWindow::updateCrumb()
     m_crumbText->setText(text);
     m_crumbIcon->setPixmap(Sagiri::icon(icons[p], Qt::white, 18).pixmap(18, 18));
     setWindowTitle(text);
+}
+
+void BloqueWindow::checkOthers()
+{
+    if (!m_othersBanner)
+        return;
+    const Sagiri::ExternalScan sc = Sagiri::scanExternal();
+    m_othersPending = sc.pending();
+    const int dismissed = Sagiri::Config::get().value("others_dismissed", 0).toInt();
+    QStringList src;
+    if (!sc.prismDirs.isEmpty())
+        src << "Prism Launcher / PolyMC";
+    if (!sc.modrinth.isEmpty())
+        src << "Modrinth App";
+    if (m_othersPending > 0 && m_othersPending > dismissed) {
+        m_othersText->setText(tr("Encontre %1 instancias en otros launchers (%2). Puedes usarlas aqui sin copiar archivos.").arg(m_othersPending).arg(src.join(", ")));
+        m_othersBanner->show();
+    } else {
+        m_othersBanner->hide();
+    }
 }
 
 void BloqueWindow::updateDownloadsButton()
@@ -1520,8 +1566,23 @@ QWidget* BloqueWindow::makeLibrary()
         if (!f.isEmpty())
             importModpack(f, QFileInfo(f).completeBaseName());
     }, "download"));
+    bar->addWidget(action(w, tr("Otros launchers"), false, [this]() { go(PageOthers); }, "box"));
     bar->addWidget(action(w, tr("Crear instancia"), true, [this]() { createInstance(); }, "plus"));
     v->addLayout(bar);
+    m_othersBanner = new Sagiri::GlassFrame(w);
+    m_othersBanner->setObjectName("card");
+    auto* bh = new QHBoxLayout(m_othersBanner);
+    bh->setContentsMargins(16, 10, 16, 10);
+    m_othersText = new QLabel(m_othersBanner);
+    m_othersText->setWordWrap(true);
+    bh->addWidget(m_othersText, 1);
+    bh->addWidget(action(m_othersBanner, tr("Ver y vincular"), true, [this]() { go(PageOthers); }, "box"));
+    bh->addWidget(action(m_othersBanner, tr("Ahora no"), false, [this]() {
+        Sagiri::Config::get().setValue("others_dismissed", m_othersPending);
+        m_othersBanner->hide();
+    }));
+    m_othersBanner->hide();
+    v->addWidget(m_othersBanner);
     auto* opts = new QHBoxLayout();
     m_libSort = new QComboBox(w);
     m_libSort->addItem(tr("Ultima vez jugado"));
