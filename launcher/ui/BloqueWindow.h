@@ -17,6 +17,7 @@
 class InstancePage;
 class MainWindow;
 class OtherLaunchersPage;
+class ScreenshotsPage;
 class SkinsPage;
 class QButtonGroup;
 class QCheckBox;
@@ -41,7 +42,7 @@ class BloqueWindow : public QMainWindow {
     void resizeEvent(QResizeEvent* e) override;
 
    private:
-    enum Page { PageLibrary = 0, PageDiscover = 1, PageSkins = 2, PageVideos = 3, PageAccount = 4, PageSettings = 5, PageInstance = 6, PageDownloads = 7, PageOthers = 8 };
+    enum Page { PageLibrary = 0, PageDiscover = 1, PageSkins = 2, PageVideos = 3, PageAccount = 4, PageSettings = 5, PageInstance = 6, PageDownloads = 7, PageOthers = 8, PageShots = 9 };
 
     QWidget* makeLibrary();
     QWidget* makeDiscover();
@@ -73,6 +74,8 @@ class BloqueWindow : public QMainWindow {
     void deleteInstance(const QString& id);
     void openFolder(const QString& id);
     void createInstance();
+    void renameInstance(const QString& id);
+    void showSetupIfNeeded();
     void importModpack(const QString& path, const QString& name, int hubId = 0);
     QString pickInstance();
 
@@ -98,6 +101,7 @@ class BloqueWindow : public QMainWindow {
     QPushButton* m_avatarBtn = nullptr;
     QPushButton* m_dlBtn = nullptr;
     OtherLaunchersPage* m_others = nullptr;
+    ScreenshotsPage* m_shots = nullptr;
     QWidget* m_othersBanner = nullptr;
     QLabel* m_othersText = nullptr;
     int m_othersPending = 0;

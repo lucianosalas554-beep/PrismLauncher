@@ -12,6 +12,11 @@
 #include <vector>
 #include <QMenu>
 #include <QFontMetricsF>
+#include <QCoreApplication>
+#include <QMouseEvent>
+#include <QShowEvent>
+#include <QHideEvent>
+#include <QFile>
 #include <QGraphicsOpacityEffect>
 #include <QMainWindow>
 #include <QDialog>
@@ -69,7 +74,10 @@ void Config::setValue(const QString& key, const QVariant& v)
 
 QString Config::themeId() const
 {
-    return m_s.value("theme", "modern").toString();
+    const QString id = m_s.value("theme", "modern").toString();
+    if (id == "glass" || id == "steam" || id == "minecraft")  // temas eliminados
+        return "modern";
+    return id;
 }
 
 void Config::setThemeId(const QString& id)
@@ -450,6 +458,22 @@ QIcon icon(const QString& name, const QColor& color, int size)
         a.moveTo(16, 9);
         a.cubicTo(18, 11, 18, 13, 16, 15);
         p.drawPath(a);
+    } else if (name == "dots") {  // tres puntos verticales
+        p.setPen(Qt::NoPen);
+        p.setBrush(color);
+        p.drawEllipse(QPointF(12, 5), 1.9, 1.9);
+        p.drawEllipse(QPointF(12, 12), 1.9, 1.9);
+        p.drawEllipse(QPointF(12, 19), 1.9, 1.9);
+    } else if (name == "camera") {
+        p.drawRoundedRect(QRectF(3, 7.5, 18, 12.5), 3, 3);
+        p.drawEllipse(QPointF(12, 13.8), 3.6, 3.6);
+        poly({ { 8.5, 7.5 }, { 10, 4.5 }, { 14, 4.5 }, { 15.5, 7.5 } }, false);
+    } else if (name == "refresh") {
+        QPainterPath ra;
+        ra.arcMoveTo(QRectF(4.5, 4.5, 15, 15), 30);
+        ra.arcTo(QRectF(4.5, 4.5, 15, 15), 30, 290);
+        p.drawPath(ra);
+        poly({ { 17.5, 2.5 }, { 18.5, 7.5 }, { 13.5, 8.2 } }, false);
     } else if (name == "chevl") {
         poly({ { 15, 5 }, { 8, 12 }, { 15, 19 } }, false);
     } else if (name == "chevr") {
@@ -706,8 +730,19 @@ void Downloads::update(int id, qint64 done, qint64 total, const QString& status)
     for (auto& it : m_items) {
         if (it.id != id)
             continue;
-        if (done >= 0)
+        if (done >= 0) {
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            if (it.lastMs == 0) {
+                it.lastMs = now;
+                it.lastDone = done;
+            } else if (now - it.lastMs >= 700) {
+                const double inst = double(done - it.lastDone) * 1000.0 / double(now - it.lastMs);
+                it.speed = it.speed <= 0 ? inst : it.speed * 0.6 + inst * 0.4;
+                it.lastMs = now;
+                it.lastDone = done;
+            }
             it.done = done;
+        }
         if (total >= 0)
             it.total = total;
         if (!status.isEmpty())
@@ -764,12 +799,47 @@ void Downloads::clearFinished()
     emit changed();
 }
 
+QString Downloads::speedText(double v)
+{
+    if (v <= 0)
+        return QString();
+    if (v >= 1024.0 * 1024.0)
+        return QString::number(v / (1024.0 * 1024.0), 'f', 1) + " MB/s";
+    return QString::number(v / 1024.0, 'f', 0) + " KB/s";
+}
+
 int Downloads::runningCount() const
 {
     int n = 0;
     for (const auto& it : m_items)
         n += it.state == Running ? 1 : 0;
     return n;
+}
+
+// ------------------------------------------------------------ accesos directos
+static bool makeShortcut(const QString& dir)
+{
+#ifdef Q_OS_WIN
+    if (dir.isEmpty())
+        return false;
+    QDir().mkpath(dir);
+    const QString lnk = QDir(dir).filePath("SagiriPrism.lnk");
+    QFile::remove(lnk);
+    return QFile::link(QCoreApplication::applicationFilePath(), lnk);  // en Windows crea un archivo .lnk
+#else
+    Q_UNUSED(dir);
+    return false;
+#endif
+}
+
+bool createDesktopShortcut()
+{
+    return makeShortcut(QStandardPaths::writableLocation(QStandardPaths::DesktopLocation));
+}
+
+bool createStartMenuShortcut()
+{
+    return makeShortcut(QStandardPaths::writableLocation(QStandardPaths::ApplicationsLocation));
 }
 
 // ------------------------------------------------------------ animaciones y desplazamiento
@@ -1631,8 +1701,124 @@ void RoundAvatarButton::paintEvent(QPaintEvent*)
     p.drawEllipse(all.adjusted(1, 1, -1, -1));
 }
 
+// ------------------------------------------------------------ visor de skin con animacion de inactividad
+SkinView::SkinView(QWidget* parent) : QWidget(parent)
+{
+    setMinimumSize(240, 220);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    setCursor(Qt::OpenHandCursor);
+    m_clock.start();
+    m_timer = new QTimer(this);
+    m_timer->setInterval(33);  // unos 30 cuadros por segundo
+    connect(m_timer, &QTimer::timeout, this, [this]() {
+        const qint64 since = m_clock.elapsed() - m_lastInteract;
+        if (!m_drag && since > 1100)  // antes de la inactividad no hace falta redibujar
+            update();
+    });
+}
+
+void SkinView::setSkin(const QImage& texture, bool slim)
+{
+    m_tex = texture;
+    m_slim = slim;
+    update();
+}
+
+void SkinView::setCape(const QImage& cape)
+{
+    m_cape = cape;
+    update();
+}
+
+void SkinView::showEvent(QShowEvent* e)
+{
+    m_timer->start();
+    QWidget::showEvent(e);
+}
+
+void SkinView::hideEvent(QHideEvent* e)
+{
+    m_timer->stop();
+    QWidget::hideEvent(e);
+}
+
+void SkinView::mousePressEvent(QMouseEvent* e)
+{
+    if (e->button() == Qt::LeftButton) {
+        m_drag = true;
+        m_last = e->pos();
+        m_lastInteract = m_clock.elapsed();
+        setCursor(Qt::ClosedHandCursor);
+    }
+}
+
+void SkinView::mouseMoveEvent(QMouseEvent* e)
+{
+    if (!m_drag)
+        return;
+    const QPoint d = e->pos() - m_last;
+    m_last = e->pos();
+    m_yaw += d.x() * 0.6;
+    m_pitch = qBound(-25.0, m_pitch - d.y() * 0.3, 30.0);
+    m_lastInteract = m_clock.elapsed();
+    update();
+}
+
+void SkinView::mouseReleaseEvent(QMouseEvent*)
+{
+    m_drag = false;
+    m_lastInteract = m_clock.elapsed();
+    setCursor(Qt::OpenHandCursor);
+}
+
+void SkinView::mouseDoubleClickEvent(QMouseEvent*)
+{
+    m_yaw = 0;
+    m_pitch = 2;
+    m_lastInteract = m_clock.elapsed();
+    update();
+}
+
+void SkinView::paintEvent(QPaintEvent*)
+{
+    QPainter p(this);
+    if (m_tex.isNull())
+        return;
+    const qint64 now = m_clock.elapsed();
+    const double since = double(now - m_lastInteract) / 1000.0;
+    double idle = qBound(0.0, (since - 1.2) / 1.5, 1.0);  // entra poco a poco tras 1.2 s sin tocar
+    idle = idle * idle * (3.0 - 2.0 * idle);
+    const double tt = double(now) / 1000.0;
+    SkinPose pose;
+    pose.yaw = m_yaw + idle * 24.0 * std::sin(tt * 0.55);               // gira despacio a un lado y a otro
+    pose.pitch = m_pitch + idle * 2.0 * std::sin(tt * 0.9);
+    pose.headYaw = 20.0 * (1.0 - idle) + idle * 26.0 * std::sin(tt * 0.8);  // mira a su alrededor
+    pose.headPitch = idle * 5.0 * std::sin(tt * 1.1);
+    pose.armRoll = 9.0 + idle * 2.5 * std::sin(tt * 1.9);
+    pose.armSwing = idle * 6.0 * std::sin(tt * 1.7);                    // respira moviendo los brazos
+    pose.legRoll = 5.0;
+    pose.legSwing = idle * 3.0 * std::sin(tt * 1.7);
+    pose.capeSwing = 7.0 + idle * 4.0 * std::sin(tt * 1.3);
+    pose.cape = m_cape;
+    p.drawPixmap(0, 0, skinRender(m_tex, m_slim, width(), height(), pose, 2));
+}
+
 // ------------------------------------------------------------ render 3D de skins (sin OpenGL)
 QPixmap skinRender(const QImage& texIn, bool slim, int outW, int outH, double yawDeg, double pitchDeg, bool posed)
+{
+    SkinPose p;
+    p.yaw = yawDeg;
+    p.pitch = pitchDeg;
+    if (!posed) {
+        p.headYaw = 0;
+        p.armRoll = 0;
+        p.legRoll = 0;
+        p.capeSwing = 0;
+    }
+    return skinRender(texIn, slim, outW, outH, p, 4);
+}
+
+QPixmap skinRender(const QImage& texIn, bool slim, int outW, int outH, const SkinPose& pose, int supersample)
 {
     QImage t = texIn.convertToFormat(QImage::Format_ARGB32);
     if (t.size() != QSize(64, 64)) {  // skins antiguas 64x32: se completan las extremidades izquierdas
@@ -1656,35 +1842,46 @@ QPixmap skinRender(const QImage& texIn, bool slim, int outW, int outH, double ya
         bp.end();
         t = big;
     }
+    const bool hasCape = !pose.cape.isNull();
+    const QImage capeImg = hasCape ? pose.cape.convertToFormat(QImage::Format_ARGB32) : QImage();
+    int cf = 1;  // escala de la capa (64x32, 46x22 o HD)
+    if (hasCape) {
+        if (capeImg.width() % 64 == 0)
+            cf = capeImg.width() / 64;
+        else if (capeImg.width() % 46 == 0)
+            cf = capeImg.width() / 46;
+    }
 
-    // Cada pieza lleva su punto de giro y su rotacion: asi se logra la pose (cabeza girada, brazos y piernas algo abiertos).
     struct Box {
         double cx, cy, cz, w, h, d, grow;
         int u, v;
         double px, py, pz, rx, ry, rz;
+        bool cape;
     };
     const double a = slim ? 3.0 : 4.0;
-    const double headYaw = posed ? 20.0 : 0.0, armRoll = posed ? 9.0 : 0.0, legRoll = posed ? 5.0 : 0.0;
     const double shR = -(4 + a / 2), shL = 4 + a / 2;
-    const Box boxes[] = {
-        { 0, 18, 0, 8, 12, 4, 0.0, 16, 16, 0, 0, 0, 0, 0, 0 },                      // torso
-        { shR, 18, 0, a, 12, 4, 0.0, 40, 16, shR, 24, 0, 0, 0, -armRoll },           // brazo derecho
-        { shL, 18, 0, a, 12, 4, 0.0, 32, 48, shL, 24, 0, 0, 0, armRoll },            // brazo izquierdo
-        { -2, 6, 0, 4, 12, 4, 0.0, 0, 16, -2, 12, 0, 0, 0, -legRoll },               // pierna derecha
-        { 2, 6, 0, 4, 12, 4, 0.0, 16, 48, 2, 12, 0, 0, 0, legRoll },                 // pierna izquierda
-        { 0, 28, 0, 8, 8, 8, 0.0, 0, 0, 0, 24, 0, 0, headYaw, 0 },                   // cabeza
-        { 0, 18, 0, 8, 12, 4, 0.25, 16, 32, 0, 0, 0, 0, 0, 0 },                      // chaqueta
-        { shR, 18, 0, a, 12, 4, 0.25, 40, 32, shR, 24, 0, 0, 0, -armRoll },          // manga derecha
-        { shL, 18, 0, a, 12, 4, 0.25, 48, 48, shL, 24, 0, 0, 0, armRoll },           // manga izquierda
-        { -2, 6, 0, 4, 12, 4, 0.25, 0, 32, -2, 12, 0, 0, 0, -legRoll },              // pantalon derecho
-        { 2, 6, 0, 4, 12, 4, 0.25, 0, 48, 2, 12, 0, 0, 0, legRoll },                 // pantalon izquierdo
-        { 0, 28, 0, 8, 8, 8, 0.5, 32, 0, 0, 24, 0, 0, headYaw, 0 },                  // sombrero
+    const double hy = pose.headYaw, hp = pose.headPitch, ar = pose.armRoll, as = pose.armSwing, lr = pose.legRoll, ls = pose.legSwing;
+    QList<Box> boxes = {
+        { 0, 18, 0, 8, 12, 4, 0.0, 16, 16, 0, 0, 0, 0, 0, 0, false },                    // torso
+        { shR, 18, 0, a, 12, 4, 0.0, 40, 16, shR, 24, 0, as, 0, -ar, false },             // brazo derecho
+        { shL, 18, 0, a, 12, 4, 0.0, 32, 48, shL, 24, 0, -as, 0, ar, false },             // brazo izquierdo
+        { -2, 6, 0, 4, 12, 4, 0.0, 0, 16, -2, 12, 0, -ls, 0, -lr, false },                // pierna derecha
+        { 2, 6, 0, 4, 12, 4, 0.0, 16, 48, 2, 12, 0, ls, 0, lr, false },                   // pierna izquierda
+        { 0, 28, 0, 8, 8, 8, 0.0, 0, 0, 0, 24, 0, hp, hy, 0, false },                     // cabeza
+        { 0, 18, 0, 8, 12, 4, 0.25, 16, 32, 0, 0, 0, 0, 0, 0, false },                    // chaqueta
+        { shR, 18, 0, a, 12, 4, 0.25, 40, 32, shR, 24, 0, as, 0, -ar, false },            // manga derecha
+        { shL, 18, 0, a, 12, 4, 0.25, 48, 48, shL, 24, 0, -as, 0, ar, false },            // manga izquierda
+        { -2, 6, 0, 4, 12, 4, 0.25, 0, 32, -2, 12, 0, -ls, 0, -lr, false },               // pantalon derecho
+        { 2, 6, 0, 4, 12, 4, 0.25, 0, 48, 2, 12, 0, ls, 0, lr, false },                   // pantalon izquierdo
+        { 0, 28, 0, 8, 8, 8, 0.5, 32, 0, 0, 24, 0, hp, hy, 0, false },                    // sombrero
     };
+    if (hasCape)  // la capa cuelga de los hombros por la espalda y se balancea
+        boxes.append(Box{ 0, 16, -2.6, 10, 16, 1, 0.0, 0, 0, 0, 24, -2, pose.capeSwing, 0, 0, true });
 
     struct V3 {
         double x, y, z;
     };
-    const double th = qDegreesToRadians(yawDeg), ph = qDegreesToRadians(pitchDeg);
+    const double th = qDegreesToRadians(pose.yaw), ph = qDegreesToRadians(pose.pitch);
     const double cyw = std::cos(th), syw = std::sin(th), cpt = std::cos(ph), spt = std::sin(ph);
     auto rot = [&](V3 v) {  // giro de toda la figura: yaw (eje Y) y luego inclinacion (eje X)
         const double x1 = v.x * cyw + v.z * syw, z1 = -v.x * syw + v.z * cyw;
@@ -1707,22 +1904,24 @@ QPixmap skinRender(const QImage& texIn, bool slim, int outW, int outH, double ya
         QRect src;
         double depth;
         double shade;
+        bool cape;
     };
     QList<Face> faces;
     int order = 0;
     for (const Box& b : boxes) {
-        const double hx = b.w / 2 + b.grow, hy = b.h / 2 + b.grow, hz = b.d / 2 + b.grow;
+        const double hx = b.w / 2 + b.grow, hyy = b.h / 2 + b.grow, hz = b.d / 2 + b.grow;
         const int w = int(b.w), h = int(b.h), d = int(b.d), u = b.u, v = b.v;
+        const QRect rFront(u + d, v + d, w, h), rBack(u + 2 * d + w, v + d, w, h), rRight(u, v + d, d, h), rLeft(u + d + w, v + d, d, h), rTop(u + d, v, w, d);
         struct Def {
             V3 tl, tr, bl, n;
             QRect src;
         };
         const Def defs[] = {
-            { { -hx, hy, hz }, { hx, hy, hz }, { -hx, -hy, hz }, { 0, 0, 1 }, QRect(u + d, v + d, w, h) },
-            { { hx, hy, -hz }, { -hx, hy, -hz }, { hx, -hy, -hz }, { 0, 0, -1 }, QRect(u + 2 * d + w, v + d, w, h) },
-            { { -hx, hy, -hz }, { -hx, hy, hz }, { -hx, -hy, -hz }, { -1, 0, 0 }, QRect(u, v + d, d, h) },
-            { { hx, hy, hz }, { hx, hy, -hz }, { hx, -hy, hz }, { 1, 0, 0 }, QRect(u + d + w, v + d, d, h) },
-            { { -hx, hy, -hz }, { hx, hy, -hz }, { -hx, hy, hz }, { 0, 1, 0 }, QRect(u + d, v, w, d) },
+            { { -hx, hyy, hz }, { hx, hyy, hz }, { -hx, -hyy, hz }, { 0, 0, 1 }, b.cape ? rBack : rFront },
+            { { hx, hyy, -hz }, { -hx, hyy, -hz }, { hx, -hyy, -hz }, { 0, 0, -1 }, b.cape ? rFront : rBack },
+            { { -hx, hyy, -hz }, { -hx, hyy, hz }, { -hx, -hyy, -hz }, { -1, 0, 0 }, b.cape ? rLeft : rRight },
+            { { hx, hyy, hz }, { hx, hyy, -hz }, { hx, -hyy, hz }, { 1, 0, 0 }, b.cape ? rRight : rLeft },
+            { { -hx, hyy, -hz }, { hx, hyy, -hz }, { -hx, hyy, hz }, { 0, 1, 0 }, rTop },
         };
         for (const Def& f : defs) {
             const V3 n = rot(partRot(f.n, b.rx, b.ry, b.rz));
@@ -1739,16 +1938,17 @@ QPixmap skinRender(const QImage& texIn, bool slim, int outW, int outH, double ya
             fc.p1 = QPointF(a1.x, a1.y);
             fc.p2 = QPointF(a2.x, a2.y);
             fc.p3 = QPointF(a1.x + a2.x - a0.x, a1.y + a2.y - a0.y);
-            fc.src = f.src;
+            fc.src = b.cape ? QRect(f.src.x() * cf, f.src.y() * cf, f.src.width() * cf, f.src.height() * cf) : f.src;
             fc.depth = (a0.z + a1.z + a2.z) / 3.0 + (b.grow > 0 ? 0.02 : 0.0) + order * 1e-6;
             fc.shade = qBound(0.0, 1.0 - n.z, 1.0);
+            fc.cape = b.cape;
             faces.append(fc);
         }
         ++order;
     }
     std::sort(faces.begin(), faces.end(), [](const Face& l, const Face& r) { return l.depth < r.depth; });
 
-    const int S = 4;  // se dibuja 4 veces mas grande y luego se reduce suavemente
+    const int S = qBound(1, supersample, 6);  // se dibuja mas grande y luego se reduce suavemente
     const int W = qMax(8, outW) * S, H = qMax(8, outH) * S;
     QImage canvas(W, H, QImage::Format_ARGB32_Premultiplied);
     canvas.fill(Qt::transparent);
@@ -1760,13 +1960,15 @@ QPixmap skinRender(const QImage& texIn, bool slim, int outW, int outH, double ya
     for (const Face& f : faces) {
         const QPointF P0 = toScreen(f.p0), P1 = toScreen(f.p1), P2 = toScreen(f.p2), P3 = toScreen(f.p3);
         const double sw = f.src.width(), sh = f.src.height();
+        if (sw <= 0 || sh <= 0)
+            continue;
         const double m11 = (P1.x() - P0.x()) / sw, m12 = (P1.y() - P0.y()) / sw;
         const double m21 = (P2.x() - P0.x()) / sh, m22 = (P2.y() - P0.y()) / sh;
         const double dx = P0.x() - m11 * f.src.x() - m21 * f.src.y();
         const double dy = P0.y() - m12 * f.src.x() - m22 * f.src.y();
         p.setCompositionMode(QPainter::CompositionMode_SourceOver);
         p.setTransform(QTransform(m11, m12, m21, m22, dx, dy));
-        p.drawImage(QPointF(f.src.x(), f.src.y()), t, QRectF(f.src));
+        p.drawImage(QPointF(f.src.x(), f.src.y()), f.cape ? capeImg : t, QRectF(f.src));
         p.resetTransform();
         if (f.shade > 0.02) {
             p.setCompositionMode(QPainter::CompositionMode_SourceAtop);

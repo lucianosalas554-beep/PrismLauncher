@@ -16,6 +16,8 @@
 #include <QSettings>
 #include <QStringList>
 #include <QDateTime>
+#include <QElapsedTimer>
+#include <QTimer>
 #include <QCheckBox>
 #include <QLabel>
 #include <QMenu>
@@ -31,6 +33,8 @@ class QPainter;
 class QScrollArea;
 class QVariantAnimation;
 class QMouseEvent;
+class QShowEvent;
+class QHideEvent;
 class QWidget;
 
 namespace Sagiri {
@@ -71,8 +75,22 @@ void clearLayout(QLayout* l);
 
 // Render 3D (proyeccion ortogonal) de una skin: cuerpo completo girado, con capas externas. No usa OpenGL.
 QPixmap skinRender(const QImage& texture, bool slim, int outW, int outH, double yawDeg = 0.0, double pitchDeg = 2.0, bool posed = true);
+
+// Pose completa del muneco (angulos en grados). Con ella se anima la skin.
+struct SkinPose {
+    double yaw = 0, pitch = 2;
+    double headYaw = 20, headPitch = 0;
+    double armRoll = 9, armSwing = 0;   // armSwing: brazo derecho +, izquierdo -
+    double legRoll = 5, legSwing = 0;   // legSwing: pierna derecha -, izquierda +
+    double capeSwing = 6;
+    QImage cape;                        // vacia = sin capa
+};
+QPixmap skinRender(const QImage& texture, bool slim, int outW, int outH, const SkinPose& pose, int supersample = 4);
 // Pinta la barra de titulo de Windows con los colores del tema (Windows 11; en Windows 10 solo modo oscuro).
 void tintTitleBar(QWidget* window, const Theme& t);
+// Accesos directos (solo Windows; en otros sistemas devuelven false sin hacer nada). Nunca lanzan errores.
+bool createDesktopShortcut();
+bool createStartMenuShortcut();
 // Desplazamiento suave con la rueda del raton.
 void installSmoothScroll(QScrollArea* area);
 // Aparicion suave (opacidad) con retraso opcional.
@@ -89,6 +107,8 @@ class Downloads : public QObject {
         qint64 done = 0, total = 0;
         State state = Running;
         std::function<void()> cancel;
+        double speed = 0;      // bytes por segundo (solo si los numeros son bytes)
+        qint64 lastMs = 0, lastDone = 0;
     };
     static Downloads& get();
     int begin(const QString& title, const QString& status = QString(), const std::function<void()>& cancel = {});
@@ -96,6 +116,7 @@ class Downloads : public QObject {
     void finish(int id, bool ok, const QString& message = QString());
     void setCancel(int id, const std::function<void()>& cancel);
     void remove(int id);
+    static QString speedText(double bytesPerSecond);
     void clearFinished();
     QList<Item> items() const { return m_items; }
     int runningCount() const;
@@ -290,6 +311,34 @@ class RoundAvatarButton : public QPushButton {
    private:
     QVariantAnimation* m_anim = nullptr;
     qreal m_h = 0;
+};
+
+// Visor de la skin: dibuja el muneco 3D, se gira arrastrando y, si no lo tocas, hace una animacion de inactividad.
+class SkinView : public QWidget {
+   public:
+    explicit SkinView(QWidget* parent = nullptr);
+    void setSkin(const QImage& texture, bool slim);
+    void setCape(const QImage& cape);
+    QSize sizeHint() const override { return QSize(320, 440); }
+
+   protected:
+    void paintEvent(QPaintEvent* e) override;
+    void mousePressEvent(QMouseEvent* e) override;
+    void mouseMoveEvent(QMouseEvent* e) override;
+    void mouseReleaseEvent(QMouseEvent* e) override;
+    void mouseDoubleClickEvent(QMouseEvent* e) override;
+    void showEvent(QShowEvent* e) override;
+    void hideEvent(QHideEvent* e) override;
+
+   private:
+    QTimer* m_timer = nullptr;
+    QElapsedTimer m_clock;
+    qint64 m_lastInteract = 0;
+    QImage m_tex, m_cape;
+    bool m_slim = false;
+    double m_yaw = 0, m_pitch = 2;
+    bool m_drag = false;
+    QPoint m_last;
 };
 
 // Etiqueta con reborde de cristal (avisos y estado).

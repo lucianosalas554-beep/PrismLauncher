@@ -26,7 +26,15 @@
 #include <QMimeData>
 #include <QPainter>
 #include <QPainterPath>
+#include <QClipboard>
+#include <QGuiApplication>
+#include <QImageReader>
+#include <QKeyEvent>
+#include <QResizeEvent>
+#include <QDialog>
 #include <QInputDialog>
+#include <QTimer>
+#include <QPointer>
 #include <QJsonValue>
 #include <QPlainTextEdit>
 #include <QProgressBar>
@@ -189,6 +197,7 @@ InstancePage::InstancePage(QWidget* parent) : QWidget(parent)
     more->setMinimumHeight(44);
     connect(more, &QPushButton::clicked, this, [this, more]() {
         Sagiri::CardMenu menu(this);
+        QAction* rename = menu.addAction(Sagiri::icon("edit", Qt::white, 18), tr("Renombrar"));
         QAction* openDir = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Abrir carpeta"));
         QAction* icon = menu.addAction(Sagiri::icon("image", Qt::white, 18), tr("Cambiar icono"));
         menu.addSeparator();
@@ -198,7 +207,9 @@ InstancePage::InstancePage(QWidget* parent) : QWidget(parent)
         QAction* adv = menu.addAction(Sagiri::icon("gear", Qt::white, 18), tr("Ajustes avanzados..."));
         menu.setSpecial(adv);
         QAction* chosen = menu.exec(more->mapToGlobal(QPoint(0, more->height())));
-        if (chosen == openDir) {
+        if (chosen == rename) {
+            emit renameRequested(m_id);
+        } else if (chosen == openDir) {
             if (auto* inst = APPLICATION->instances()->getInstanceById(m_id))
                 QDesktopServices::openUrl(QUrl::fromLocalFile(inst->instanceRoot()));
         } else if (chosen == icon) {
@@ -248,6 +259,13 @@ InstancePage::InstancePage(QWidget* parent) : QWidget(parent)
     m_search->setPlaceholderText(tr("Buscar proyectos..."));
     m_search->addAction(Sagiri::icon("search", Qt::white, 18), QLineEdit::LeadingPosition);
     bar->addWidget(m_search, 1);
+    m_updBtn = Sagiri::makeButton(cw, tr("Buscar actualizaciones"), false, [this]() {
+        if (m_updates.isEmpty())
+            checkUpdates();
+        else
+            updateAll();
+    }, "refresh");
+    bar->addWidget(m_updBtn);
     bar->addWidget(Sagiri::makeButton(cw, tr("Cargar archivos"), false, [this]() {
         auto* inst = APPLICATION->instances()->getInstanceById(m_id);
         if (!inst)
@@ -354,6 +372,8 @@ InstancePage::InstancePage(QWidget* parent) : QWidget(parent)
 
 void InstancePage::setInstance(const QString& id)
 {
+    if (m_id != id)
+        m_updates.clear();
     m_id = id;
     auto* inst = APPLICATION->instances()->getInstanceById(id);
     if (!inst)
@@ -457,6 +477,7 @@ void InstancePage::reloadContent()
     applyFilter();
     lookupHashes();
     loadEmbedded();
+    markUpdates();
 }
 
 void InstancePage::applyFilter()
@@ -616,6 +637,150 @@ void InstancePage::loadEmbedded()
             m.insert(p, readJarInfo(p));
         return m;
     }));
+}
+
+// ------------------------------------------------------------ actualizar mods (Modrinth)
+void InstancePage::markUpdates()
+{
+    for (auto* f : m_frames) {
+        const QString p = f->property("path").toString();
+        if (!m_updates.contains(p) || f->findChild<QPushButton*>("rowUpdate"))
+            continue;
+        const QJsonObject ver = m_updates.value(p);
+        auto* hl = qobject_cast<QHBoxLayout*>(f->layout());
+        if (!hl)
+            continue;
+        auto* ub = Sagiri::makeButton(f, tr("Actualizar"), true, [this, p]() { updateOne(p); }, "download");
+        ub->setObjectName("rowUpdate");
+        ub->setToolTip(tr("Nueva version: %1").arg(ver.value("version_number").toString()));
+        hl->insertWidget(qMax(0, hl->count() - 2), ub);
+        if (auto* l = f->findChild<QLabel*>("rowVer"))
+            l->setText(QString("<span style='color:#9aa7c7'>%1</span><br><b>%2</b>")
+                           .arg(QFileInfo(p).fileName().toHtmlEscaped(), tr("Disponible: %1").arg(ver.value("version_number").toString().toHtmlEscaped())));
+    }
+    if (m_updBtn)
+        m_updBtn->setText(m_updates.isEmpty() ? tr("Buscar actualizaciones") : tr("Actualizar todo (%1)").arg(m_updates.size()));
+}
+
+void InstancePage::checkUpdates()
+{
+    auto* inst = APPLICATION->instances()->getInstanceById(m_id);
+    if (!inst)
+        return;
+    QString mc;
+    const QString loader = loaderOf(inst, &mc).toLower();
+    QJsonArray hashes;
+    QHash<QString, QString> pathBySha;
+    for (auto* f : m_frames) {
+        if (f->property("kind").toString() != "mod")
+            continue;
+        const QString sha = f->property("sha1").toString();
+        if (sha.isEmpty())
+            continue;
+        hashes.append(sha);
+        pathBySha.insert(sha, f->property("path").toString());
+    }
+    if (hashes.isEmpty()) {
+        emit toast(tr("Aun estoy revisando tus mods, intenta de nuevo en unos segundos."));
+        return;
+    }
+    emit toast(tr("Buscando actualizaciones..."));
+    QJsonObject body;
+    body["hashes"] = hashes;
+    body["algorithm"] = "sha1";
+    if (!loader.isEmpty())
+        body["loaders"] = QJsonArray{ loader };
+    if (!mc.isEmpty())
+        body["game_versions"] = QJsonArray{ mc };
+    const QString id = m_id;
+    Sagiri::Http::get().post(QUrl("https://api.modrinth.com/v2/version_files/update"), QJsonDocument(body).toJson(QJsonDocument::Compact), this,
+                             [this, pathBySha, id](const QJsonDocument& d) {
+                                 if (id != m_id)
+                                     return;
+                                 const QJsonObject map = d.object();
+                                 m_updates.clear();
+                                 for (auto it = pathBySha.constBegin(); it != pathBySha.constEnd(); ++it) {
+                                     if (!map.contains(it.key()))
+                                         continue;
+                                     const QJsonObject ver = map.value(it.key()).toObject();
+                                     QString newSha;
+                                     for (const auto& fv : ver.value("files").toArray()) {
+                                         const QJsonObject f = fv.toObject();
+                                         if (f.value("primary").toBool() || newSha.isEmpty())
+                                             newSha = f.value("hashes").toObject().value("sha1").toString();
+                                     }
+                                     if (!newSha.isEmpty() && newSha != it.key())
+                                         m_updates.insert(it.value(), ver);
+                                 }
+                                 markUpdates();
+                                 emit toast(m_updates.isEmpty() ? tr("Todos tus mods estan al dia.") : tr("%1 mods tienen una actualizacion.").arg(m_updates.size()));
+                             });
+}
+
+void InstancePage::updateOne(const QString& path)
+{
+    const QJsonObject ver = m_updates.value(path);
+    if (ver.isEmpty())
+        return;
+    QJsonObject file;
+    for (const auto& fv : ver.value("files").toArray()) {
+        const QJsonObject f = fv.toObject();
+        if (f.value("primary").toBool() || file.isEmpty())
+            file = f;
+    }
+    if (file.isEmpty())
+        return;
+    const QString name = file.value("filename").toString();
+    const QString sha1 = file.value("hashes").toObject().value("sha1").toString();
+    const bool disabled = path.endsWith(".disabled", Qt::CaseInsensitive);
+    const QString dir = QFileInfo(path).absolutePath();
+    const int id = Sagiri::Downloads::get().begin(tr("Actualizando %1").arg(name), tr("Descargando..."), {});
+    Sagiri::Http::get().download(
+        QUrl(file.value("url").toString()), this,
+        [id](qint64 a, qint64 b) { Sagiri::Downloads::get().update(id, a, b, QObject::tr("Descargando...")); },
+        [this, path, dir, name, sha1, disabled, id](const QByteArray& b) {
+            auto& hub = Sagiri::Downloads::get();
+            if (b.isEmpty()) {
+                hub.finish(id, false, tr("No pude descargar la actualizacion."));
+                return;
+            }
+            if (!sha1.isEmpty() && QCryptographicHash::hash(b, QCryptographicHash::Sha1).toHex() != sha1.toLatin1()) {
+                hub.finish(id, false, tr("La firma del archivo no coincide."));
+                return;
+            }
+            const QString target = QDir(dir).filePath(name + (disabled ? QString(".disabled") : QString()));
+            QFile part(target + ".part");  // primero se escribe aparte: si algo falla, el mod viejo sigue intacto
+            if (!part.open(QIODevice::WriteOnly) || part.write(b) != b.size()) {
+                part.close();
+                QFile::remove(target + ".part");
+                hub.finish(id, false, tr("No pude guardar el archivo nuevo."));
+                return;
+            }
+            part.close();
+            QFile::remove(path);  // ahora si, se quita el mod viejo
+            QFile::remove(target);
+            if (!QFile::rename(target + ".part", target)) {
+                hub.finish(id, false, tr("No pude terminar la actualizacion."));
+                return;
+            }
+            m_updates.remove(path);
+            hub.finish(id, true, tr("Mod actualizado"));
+            if (!m_reloadPending) {
+                m_reloadPending = true;
+                QTimer::singleShot(900, this, [this]() {
+                    m_reloadPending = false;
+                    reloadContent();
+                });
+            }
+        });
+}
+
+void InstancePage::updateAll()
+{
+    const QStringList paths = m_updates.keys();
+    for (const QString& p : paths)
+        updateOne(p);
+    emit toast(tr("Actualizando %1 mods... mira la pestana Descargas.").arg(paths.size()));
 }
 
 void InstancePage::lookupHashes()
@@ -817,77 +982,77 @@ SkinsPage::SkinsPage(QWidget* parent) : QWidget(parent)
     auto* h = new QHBoxLayout(this);
     h->setContentsMargins(0, 0, 0, 0);
     h->setSpacing(24);
-    auto* left = new QVBoxLayout();
+
+    // izquierda: visor 3D, opciones (brazos y capa) y botones; si la ventana es baja se puede bajar con la rueda
+    auto* leftHost = new QWidget();
+    auto* left = new QVBoxLayout(leftHost);
+    left->setContentsMargins(0, 0, 8, 0);
+    left->setSpacing(10);
     left->addWidget(new QLabel(tr("<h1>Selector de skin</h1>")));
-    m_pill = new QLabel(tr("Previsualizando"), this);
+    m_pill = new QLabel(tr("Previsualizando"), leftHost);
     m_pill->setAlignment(Qt::AlignCenter);
     m_pill->setStyleSheet("background:rgba(59,130,246,0.25);border:1px solid rgba(59,130,246,0.7);border-radius:12px;padding:3px 12px;font-weight:600;");
     m_pill->hide();
     left->addWidget(m_pill, 0, Qt::AlignHCenter);
-    m_tag = new QLabel(this);
+    m_tag = new QLabel(leftHost);
     m_tag->setAlignment(Qt::AlignCenter);
     m_tag->setStyleSheet("background:rgba(255,255,255,0.08);border-radius:8px;padding:6px 14px;font-weight:700;font-family:Consolas,monospace;font-size:16px;");
     left->addWidget(m_tag, 0, Qt::AlignHCenter);
-    QWidget* previewWidget = nullptr;
-    if (SkinOpenGLWindow::hasOpenGL()) {
-        m_preview = new SkinOpenGLWindow(this, Sagiri::Config::get().theme().bg);
-        previewWidget = QWidget::createWindowContainer(m_preview, this);
-    } else {
-        m_previewLabel = new QLabel(this);
-        m_previewLabel->setAlignment(Qt::AlignCenter);
-        previewWidget = m_previewLabel;
-    }
-    previewWidget->setMinimumSize(280, 220);
-    previewWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    left->addWidget(previewWidget, 1);
-    auto* drag = new QLabel(tr("Arrastra para girar"), this);
+    m_view = new Sagiri::SkinView(leftHost);
+    m_view->setFixedHeight(380);
+    left->addWidget(m_view);
+    auto* drag = new QLabel(tr("Arrastra para girar. Doble clic para centrar. Si lo dejas quieto, se anima."), leftHost);
     drag->setAlignment(Qt::AlignCenter);
+    drag->setWordWrap(true);
     drag->setStyleSheet("color:#9aa7c7;");
     left->addWidget(drag);
-    auto* style = new QWidget(this);
-    auto* sv = new QVBoxLayout(style);
-    sv->setContentsMargins(0, 4, 0, 4);
-    sv->setSpacing(6);
+
+    auto* opts = new Sagiri::GlassFrame(leftHost);
+    opts->setObjectName("card");
+    auto* ov = new QVBoxLayout(opts);
+    ov->setContentsMargins(14, 12, 14, 14);
+    ov->setSpacing(8);
+    ov->addWidget(new QLabel(tr("<b>Modelo de brazos</b>"), opts));
     auto* armRow = new QHBoxLayout();
-    armRow->addWidget(new QLabel(tr("Brazos:"), style));
-    m_wideBtn = new QPushButton(tr("Ancho (Steve)"), style);
-    m_slimBtn = new QPushButton(tr("Delgado (Alex)"), style);
+    armRow->setSpacing(8);
+    m_wideBtn = new QPushButton(tr("Ancho (Steve)"), opts);
+    m_slimBtn = new QPushButton(tr("Delgado (Alex)"), opts);
     for (auto* b : { m_wideBtn, m_slimBtn }) {
         b->setCheckable(true);
         b->setAutoExclusive(true);
         b->setProperty("seg", true);
         b->setCursor(Qt::PointingHandCursor);
-        armRow->addWidget(b);
+        armRow->addWidget(b, 1);
     }
     connect(m_wideBtn, &QPushButton::clicked, this, [this]() { setModelForSelected(false); });
     connect(m_slimBtn, &QPushButton::clicked, this, [this]() { setModelForSelected(true); });
-    sv->addLayout(armRow);
-    sv->addWidget(new QLabel(tr("Capa:"), style));
-    auto* capeHost = new QWidget();
-    m_capeRow = new QHBoxLayout(capeHost);
-    m_capeRow->setContentsMargins(4, 3, 4, 3);
-    m_capeRow->setSpacing(8);
-    auto* capeScroll = new QScrollArea(style);
-    capeScroll->setWidget(capeHost);
-    capeScroll->setWidgetResizable(true);
-    capeScroll->setFrameShape(QFrame::NoFrame);
-    capeScroll->setFixedHeight(112);
-    capeScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    capeScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    sv->addWidget(capeScroll);
-    left->addWidget(style);
-    m_applyRow = new QWidget(this);
+    ov->addLayout(armRow);
+    ov->addWidget(new QLabel(tr("<b>Capa</b>"), opts));
+    auto* capeHost = new QWidget(opts);
+    m_capeGrid = new QGridLayout(capeHost);
+    m_capeGrid->setContentsMargins(0, 0, 0, 0);
+    m_capeGrid->setSpacing(8);
+    ov->addWidget(capeHost);
+    left->addWidget(opts);
+
+    m_applyRow = new QWidget(leftHost);
     auto* ar = new QHBoxLayout(m_applyRow);
     ar->setContentsMargins(0, 0, 0, 0);
     ar->addWidget(Sagiri::makeButton(m_applyRow, tr("Restablecer"), false, [this]() { select(m_current); rebuild(); }, "undo"));
     ar->addWidget(Sagiri::makeButton(m_applyRow, tr("Aplicar"), true, [this]() { apply(); }, "check"));
     m_applyRow->hide();
     left->addWidget(m_applyRow);
-    left->addWidget(Sagiri::makeButton(this, tr("Editar skin"), false, [this]() { editSelected(); }, "edit"));
-    auto* leftW = new QWidget(this);
-    leftW->setLayout(left);
-    leftW->setFixedWidth(340);
-    h->addWidget(leftW);
+    left->addWidget(Sagiri::makeButton(leftHost, tr("Editar skin"), false, [this]() { editSelected(); }, "edit"));
+    left->addStretch(1);
+    auto* leftScroll = new QScrollArea(this);
+    leftScroll->setWidget(leftHost);
+    leftScroll->setWidgetResizable(true);
+    leftScroll->setFrameShape(QFrame::NoFrame);
+    leftScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    leftScroll->setFixedWidth(374);
+    Sagiri::installSmoothScroll(leftScroll);
+    h->addWidget(leftScroll);
+
     auto* right = new QVBoxLayout();
     right->addWidget(new QLabel(tr("<h2>Skins guardadas</h2>")));
     m_info = new QLabel(this);
@@ -921,7 +1086,6 @@ SkinsPage::SkinsPage(QWidget* parent) : QWidget(parent)
 
 SkinsPage::~SkinsPage()
 {
-    delete m_preview;
     delete m_list;
 }
 
@@ -1074,12 +1238,8 @@ void SkinsPage::select(const QString& key)
     m_wideBtn->setChecked(skin->getModel() != SkinModel::SLIM);
     m_slimBtn->setChecked(skin->getModel() == SkinModel::SLIM);
     rebuildCapes();
-    if (m_preview) {
-        m_preview->updateCape(m_capes.value(skin->getCapeId()));
-        m_preview->updateScene(skin);
-    }
-    else if (m_previewLabel)
-        m_previewLabel->setPixmap(Sagiri::skinRender(skin->getTexture(), skin->getModel() == SkinModel::SLIM, 300, 420));
+    m_view->setSkin(skin->getTexture(), skin->getModel() == SkinModel::SLIM);
+    m_view->setCape(m_capes.value(skin->getCapeId()));
 }
 
 // ---------------------------------------------------------------- capa y modelo (Steve / Alex)
@@ -1133,18 +1293,19 @@ void SkinsPage::loadCapes()
 
 void SkinsPage::rebuildCapes()
 {
-    if (!m_capeRow)
+    if (!m_capeGrid)
         return;
-    Sagiri::clearLayout(m_capeRow);
+    Sagiri::clearLayout(m_capeGrid);
     auto* skin = m_list ? m_list->skin(m_selected) : nullptr;
     const QString cur = skin ? skin->getCapeId() : QString();
+    int n = 0;
     auto addBtn = [&](const QString& id, const QPixmap& pm, const QString& tip) {
         auto* b = new QPushButton();
         b->setCheckable(true);
         b->setChecked(id == cur);
         b->setToolTip(tip);
         b->setCursor(Qt::PointingHandCursor);
-        b->setFixedSize(58, 78);
+        b->setFixedSize(62, 84);
         b->setStyleSheet("QPushButton{padding:0;font-size:10px;border:1px solid rgba(255,255,255,0.14);border-radius:12px;}"
                          "QPushButton:checked{border:2px solid rgba(255,255,255,0.9);background:rgba(255,255,255,0.12);}");
         if (!pm.isNull()) {
@@ -1154,12 +1315,12 @@ void SkinsPage::rebuildCapes()
             b->setText(tr("Sin capa"));
         }
         connect(b, &QPushButton::clicked, this, [this, id]() { setCapeForSelected(id); });
-        m_capeRow->addWidget(b);
+        m_capeGrid->addWidget(b, n / 4, n % 4);
+        ++n;
     };
     addBtn(QString(), QPixmap(), tr("Sin capa"));
     for (auto it = m_capes.constBegin(); it != m_capes.constEnd(); ++it)
         addBtn(it.key(), capeFront(it.value()), m_capeNames.value(it.key()));
-    m_capeRow->addStretch(1);
 }
 
 void SkinsPage::setCapeForSelected(const QString& id)
@@ -1173,10 +1334,7 @@ void SkinsPage::setCapeForSelected(const QString& id)
     skin->setCapeId(id);
     m_list->save();
     m_dirty = true;
-    if (m_preview) {
-        m_preview->updateCape(m_capes.value(id));
-        m_preview->updateScene(skin);
-    }
+    m_view->setCape(m_capes.value(id));
     updateControls();
     rebuildCapes();
 }
@@ -1191,10 +1349,7 @@ void SkinsPage::setModelForSelected(bool slim)
     skin->setModel(slim ? SkinModel::SLIM : SkinModel::CLASSIC);
     m_list->save();
     m_dirty = true;
-    if (m_preview)
-        m_preview->updateScene(skin);
-    else if (m_previewLabel)
-        m_previewLabel->setPixmap(Sagiri::skinRender(skin->getTexture(), slim, 300, 420));
+    m_view->setSkin(skin->getTexture(), slim);
     updateControls();
     rebuild();
 }
@@ -1524,7 +1679,14 @@ void DownloadsPage::sync()
             m_rows.insert(it.id, r);
         }
         r.title->setText("<b>" + it.title.toHtmlEscaped() + "</b>");
-        r.status->setText(it.status);
+        QString statusText = it.status;
+        if (it.state == Sagiri::Downloads::Running) {
+            if (it.total > 0)
+                statusText += QString("  -  %1%").arg(int(100.0 * double(it.done) / double(it.total)));
+            if (it.total > 1000000 && it.speed > 0)
+                statusText += "  -  " + Sagiri::Downloads::speedText(it.speed);
+        }
+        r.status->setText(statusText);
         if (it.state == Sagiri::Downloads::Running) {
             if (it.total > 0) {
                 r.bar->setRange(0, 1000);
@@ -1884,4 +2046,275 @@ void OtherLaunchersPage::rebuild()
         Sagiri::fadeIn(f, qMin(idx++ * 40, 300));
     }
     m_list->addStretch(1);
+}
+
+// ================================================================= ScreenshotsPage
+ScreenshotsPage::ScreenshotsPage(QWidget* parent) : QWidget(parent)
+{
+    setFocusPolicy(Qt::StrongFocus);
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    m_stack = new QStackedWidget(this);
+    root->addWidget(m_stack);
+
+    // pagina 0: cuadricula de miniaturas
+    auto* gp = new QWidget();
+    auto* gv = new QVBoxLayout(gp);
+    gv->setContentsMargins(0, 0, 0, 0);
+    gv->setSpacing(12);
+    auto* head = new QHBoxLayout();
+    head->addWidget(new QLabel(tr("<h1>Capturas</h1>")), 1);
+    m_filter = new QComboBox(gp);
+    head->addWidget(m_filter);
+    head->addWidget(Sagiri::makeButton(gp, tr("Actualizar"), false, [this]() { reload(); }, "refresh"));
+    head->addWidget(Sagiri::makeButton(gp, tr("Abrir carpeta"), false, [this]() {
+        if (!m_visible.isEmpty())
+            QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(m_visible.first().path).absolutePath()));
+    }, "folder"));
+    gv->addLayout(head);
+    m_info = new QLabel(gp);
+    m_info->setStyleSheet("color:#9aa7c7;");
+    gv->addWidget(m_info);
+    auto* host = new QWidget();
+    m_grid = new QGridLayout(host);
+    m_grid->setSpacing(14);
+    m_grid->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    gv->addWidget(wrapScroll(host), 1);
+    m_stack->addWidget(gp);
+    connect(m_filter, &QComboBox::activated, this, [this]() { rebuildGrid(); });
+
+    // pagina 1: visor de una captura
+    auto* vp = new QWidget();
+    auto* vv = new QVBoxLayout(vp);
+    vv->setContentsMargins(0, 0, 0, 0);
+    vv->setSpacing(10);
+    auto* vh = new QHBoxLayout();
+    vh->addWidget(Sagiri::makeButton(vp, tr("Volver"), false, [this]() { m_stack->setCurrentIndex(0); }, "chevl"));
+    m_caption = new QLabel(vp);
+    vh->addWidget(m_caption, 1);
+    vh->addWidget(Sagiri::makeButton(vp, tr("Copiar"), false, [this]() {
+        if (m_cur < 0 || m_cur >= m_visible.size())
+            return;
+        QGuiApplication::clipboard()->setImage(QImage(m_visible.at(m_cur).path));
+        emit toast(tr("Captura copiada al portapapeles."));
+    }, "image"));
+    vh->addWidget(Sagiri::makeButton(vp, tr("Abrir carpeta"), false, [this]() {
+        if (m_cur >= 0 && m_cur < m_visible.size())
+            QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(m_visible.at(m_cur).path).absolutePath()));
+    }, "folder"));
+    vh->addWidget(Sagiri::makeButton(vp, tr("Eliminar"), false, [this]() {
+        if (m_cur < 0 || m_cur >= m_visible.size())
+            return;
+        const QString path = m_visible.at(m_cur).path;
+        if (QMessageBox::question(this, tr("Eliminar captura"), tr("Mover esta captura a la papelera?")) != QMessageBox::Yes)
+            return;
+        if (!QFile::moveToTrash(path))
+            QFile::remove(path);
+        m_stack->setCurrentIndex(0);
+        reload();
+    }, "trash"));
+    vv->addLayout(vh);
+    auto* mid = new QHBoxLayout();
+    mid->addWidget(Sagiri::makeButton(vp, QString(), false, [this]() { showShot(m_cur - 1); }, "chevl"));
+    m_big = new QLabel(vp);
+    m_big->setAlignment(Qt::AlignCenter);
+    m_big->setMinimumSize(200, 200);
+    m_big->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    mid->addWidget(m_big, 1);
+    mid->addWidget(Sagiri::makeButton(vp, QString(), false, [this]() { showShot(m_cur + 1); }, "chevr"));
+    vv->addLayout(mid, 1);
+    m_stack->addWidget(vp);
+}
+
+void ScreenshotsPage::reload()
+{
+    m_shots.clear();
+    QStringList names;
+    auto* list = APPLICATION->instances();
+    for (int i = 0; i < list->count(); ++i) {
+        auto* inst = list->at(i);
+        const QDir d(QDir(inst->gameRoot()).filePath("screenshots"));
+        if (!d.exists())
+            continue;
+        const QFileInfoList files = d.entryInfoList(QStringList() << "*.png" << "*.jpg" << "*.jpeg", QDir::Files, QDir::Time);
+        for (const QFileInfo& fi : files) {
+            Shot s;
+            s.path = fi.absoluteFilePath();
+            s.instance = inst->name();
+            s.when = fi.lastModified();
+            m_shots.append(s);
+        }
+        if (!files.isEmpty())
+            names << inst->name();
+    }
+    std::sort(m_shots.begin(), m_shots.end(), [](const Shot& a, const Shot& b) { return a.when > b.when; });
+    const QString cur = m_filter->currentData().toString();
+    m_filter->clear();
+    m_filter->addItem(tr("Todas las instancias"), QString());
+    names.removeDuplicates();
+    for (const QString& n : names)
+        m_filter->addItem(n, n);
+    m_filter->setCurrentIndex(qMax(0, m_filter->findData(cur)));
+    rebuildGrid();
+}
+
+void ScreenshotsPage::rebuildGrid()
+{
+    ++m_token;
+    Sagiri::clearLayout(m_grid);
+    m_visible.clear();
+    const QString filter = m_filter->currentData().toString();
+    for (const Shot& s : m_shots) {
+        if (filter.isEmpty() || s.instance == filter)
+            m_visible.append(s);
+    }
+    m_info->setText(m_visible.isEmpty() ? tr("Todavia no hay capturas. Dentro del juego pulsa F2 para sacar una.")
+                                        : tr("%1 capturas (se muestran las mas recientes primero).").arg(m_visible.size()));
+    const int shown = qMin(int(m_visible.size()), 150);
+    const int cols = qMax(2, (width() - 60) / 252);
+    QList<QPointer<QLabel>> labels;
+    QStringList paths;
+    for (int i = 0; i < shown; ++i) {
+        const Shot& s = m_visible.at(i);
+        auto* c = new Sagiri::LinkCard();
+        c->setObjectName("card");
+        c->setFixedSize(236, 180);
+        auto* v = new QVBoxLayout(c);
+        v->setContentsMargins(8, 8, 8, 8);
+        v->setSpacing(4);
+        auto* img = new QLabel(c);
+        img->setFixedSize(220, 124);
+        img->setAlignment(Qt::AlignCenter);
+        img->setStyleSheet("background:rgba(255,255,255,0.06);border-radius:10px;");
+        v->addWidget(img);
+        auto* cap = new QLabel(QString("<b>%1</b><br><span style='color:#9aa7c7'>%2</span>").arg(s.instance.toHtmlEscaped(), s.when.toString("dd/MM/yyyy HH:mm")), c);
+        v->addWidget(cap);
+        connect(c, &Sagiri::LinkCard::clicked, this, [this, i]() { openViewer(i); });
+        m_grid->addWidget(c, i / cols, i % cols);
+        Sagiri::fadeIn(c, qMin(i * 25, 300));
+        labels << QPointer<QLabel>(img);
+        paths << s.path;
+    }
+    if (paths.isEmpty())
+        return;
+    const int token = m_token;
+    auto* watcher = new QFutureWatcher<QList<QImage>>(this);
+    connect(watcher, &QFutureWatcher<QList<QImage>>::finished, this, [this, watcher, token, labels]() {
+        const QList<QImage> imgs = watcher->result();
+        watcher->deleteLater();
+        if (token != m_token)
+            return;
+        for (int i = 0; i < imgs.size() && i < labels.size(); ++i) {
+            if (labels.at(i) && !imgs.at(i).isNull())
+                labels.at(i)->setPixmap(Sagiri::roundedPixmap(QPixmap::fromImage(imgs.at(i)), 220, 124, 10));
+        }
+    });
+    watcher->setFuture(QtConcurrent::run([paths]() {
+        QList<QImage> out;
+        for (const QString& p : paths) {
+            QImageReader r(p);
+            r.setAutoTransform(true);
+            const QSize s = r.size();
+            if (s.isValid())
+                r.setScaledSize(s.scaled(440, 248, Qt::KeepAspectRatioByExpanding));
+            out << r.read();
+        }
+        return out;
+    }));
+}
+
+void ScreenshotsPage::openViewer(int index)
+{
+    showShot(index);
+    m_stack->setCurrentIndex(1);
+    setFocus();
+}
+
+void ScreenshotsPage::showShot(int index)
+{
+    if (index < 0 || index >= m_visible.size())
+        return;
+    m_cur = index;
+    const Shot& s = m_visible.at(index);
+    m_bigPm = QPixmap(s.path);
+    m_caption->setText(QString("<b>%1</b>  -  %2  -  %3").arg(s.instance.toHtmlEscaped(), s.when.toString("dd/MM/yyyy HH:mm"), QFileInfo(s.path).fileName().toHtmlEscaped()));
+    QTimer::singleShot(0, this, [this]() {
+        if (!m_bigPm.isNull())
+            m_big->setPixmap(m_bigPm.scaled(m_big->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    });
+}
+
+void ScreenshotsPage::resizeEvent(QResizeEvent* e)
+{
+    QWidget::resizeEvent(e);
+    if (m_stack->currentIndex() == 1 && !m_bigPm.isNull())
+        m_big->setPixmap(m_bigPm.scaled(m_big->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+}
+
+void ScreenshotsPage::keyPressEvent(QKeyEvent* e)
+{
+    if (m_stack->currentIndex() == 1) {
+        if (e->key() == Qt::Key_Left) {
+            showShot(m_cur - 1);
+            return;
+        }
+        if (e->key() == Qt::Key_Right) {
+            showShot(m_cur + 1);
+            return;
+        }
+        if (e->key() == Qt::Key_Escape) {
+            m_stack->setCurrentIndex(0);
+            return;
+        }
+    }
+    QWidget::keyPressEvent(e);
+}
+
+// ================================================================= SetupDialog
+SetupDialog::SetupDialog(QWidget* parent) : QDialog(parent)
+{
+    setWindowTitle(tr("Bienvenido a SagiriPrism"));
+    setModal(true);
+    setMinimumWidth(500);
+    auto* v = new QVBoxLayout(this);
+    v->setContentsMargins(28, 24, 28, 22);
+    v->setSpacing(14);
+    auto* top = new QHBoxLayout();
+    top->setSpacing(16);
+    auto* ic = new QLabel(this);
+    ic->setPixmap(Sagiri::appIcon().pixmap(64, 64));
+    top->addWidget(ic, 0, Qt::AlignTop);
+    auto* tl = new QVBoxLayout();
+    tl->addWidget(new QLabel(tr("<h1>Bienvenido a SagiriPrism</h1>"), this));
+    auto* sub = new QLabel(tr("Elige como quieres tener a mano el launcher. Despues lo puedes cambiar en Configuracion > Acerca de."), this);
+    sub->setWordWrap(true);
+    sub->setStyleSheet("color:#9aa7c7;");
+    tl->addWidget(sub);
+    top->addLayout(tl, 1);
+    v->addLayout(top);
+    auto* box = new Sagiri::GlassFrame(this);
+    box->setObjectName("card");
+    auto* bv = new QVBoxLayout(box);
+    bv->setContentsMargins(18, 14, 18, 16);
+    bv->setSpacing(12);
+    auto* d = new Sagiri::SwitchBox(tr("Crear un acceso directo en el escritorio"), box);
+    d->setChecked(true);
+    auto* s = new Sagiri::SwitchBox(tr("Crear un acceso directo en el menu Inicio"), box);
+    connect(d, &QCheckBox::toggled, this, [this](bool on) { m_desktop = on; });
+    connect(s, &QCheckBox::toggled, this, [this](bool on) { m_start = on; });
+    bv->addWidget(d);
+    bv->addWidget(s);
+    v->addWidget(box);
+    auto* note = new QLabel(tr("Si no se puede crear un acceso directo, el launcher funciona igual."), this);
+    note->setStyleSheet("color:#9aa7c7;");
+    v->addWidget(note);
+    auto* row = new QHBoxLayout();
+    row->addStretch(1);
+    row->addWidget(Sagiri::makeButton(this, tr("Ahora no"), false, [this]() {
+        m_desktop = false;
+        m_start = false;
+        reject();
+    }));
+    row->addWidget(Sagiri::makeButton(this, tr("Continuar"), true, [this]() { accept(); }, "check"));
+    v->addLayout(row);
 }

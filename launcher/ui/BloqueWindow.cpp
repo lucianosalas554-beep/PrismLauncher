@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QDialog>
 #include <QGuiApplication>
+#include <QInputDialog>
 #include <QMainWindow>
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -283,50 +284,36 @@ class Backdrop : public QWidget {
         const Sagiri::Theme t = cfg.theme();
         const QString path = cfg.value("bg_path").toString();
         if (!path.isEmpty() && QFileInfo::exists(path)) {
-            const QString key = path + QString::number(width()) + "x" + QString::number(height()) + (t.glass ? "g" : "n");
+            const int blur = qBound(0, cfg.value("bg_blur", 0).toInt(), 100);
+            const QString key = path + QString::number(width()) + "x" + QString::number(height()) + "b" + QString::number(blur);
             if (key != m_key) {
                 m_key = key;
-                const QPixmap src(path);
-                QPixmap s = src.scaled(size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+                if (path != m_srcPath) {
+                    m_srcPath = path;
+                    m_src = QPixmap(path);
+                }
+                QPixmap s = m_src.scaled(size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
                 s = s.copy((s.width() - width()) / 2, (s.height() - height()) / 2, width(), height());
                 QImage img = s.toImage();
-                if (t.glass) {
-                    const QImage small = img.scaled(qMax(1, img.width() / 20), qMax(1, img.height() / 20), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-                    img = small.scaled(img.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                if (blur > 0) {  // difuminado: se reduce mucho y se vuelve a ampliar suavemente (dos pasadas para que no se vean bloques)
+                    const double f = 1.0 + blur / 3.0;
+                    QImage small = img.scaled(qMax(2, int(img.width() / f)), qMax(2, int(img.height() / f)), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                    const QImage mid = small.scaled(qMax(2, int(img.width() / qMax(1.0, f / 2.0))), qMax(2, int(img.height() / qMax(1.0, f / 2.0))), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                    img = mid.scaled(img.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
                 }
                 m_pm = QPixmap::fromImage(img);
             }
             p.drawPixmap(0, 0, m_pm);
-            p.fillRect(rect(), QColor(0, 0, 0, t.glass ? 30 : 120));
+            p.fillRect(rect(), QColor(0, 0, 0, 120));
             return;
         }
-        if (t.glass) {
-            QLinearGradient g(0, 0, width(), height());
-            g.setColorAt(0, QColor("#6a5cff"));
-            g.setColorAt(0.5, QColor("#2b6cff"));
-            g.setColorAt(1, QColor("#12c2e9"));
-            p.fillRect(rect(), g);
-            QRadialGradient r1(width() * 0.15, height() * 0.2, width() * 0.45);
-            r1.setColorAt(0, QColor(255, 120, 220, 150));
-            r1.setColorAt(1, QColor(255, 120, 220, 0));
-            p.fillRect(rect(), r1);
-            QRadialGradient r2(width() * 0.85, height() * 0.85, width() * 0.4);
-            r2.setColorAt(0, QColor(80, 255, 200, 130));
-            r2.setColorAt(1, QColor(80, 255, 200, 0));
-            p.fillRect(rect(), r2);
-        } else if (t.id == "steam") {
-            QLinearGradient g(0, 0, 0, height());
-            g.setColorAt(0, QColor("#2a475e"));
-            g.setColorAt(0.4, QColor("#1b2838"));
-            g.setColorAt(1, QColor("#0e141b"));
-            p.fillRect(rect(), g);
-        } else {
-            p.fillRect(rect(), t.bg);
-        }
+        p.fillRect(rect(), t.bg);
     }
 
    private:
     QString m_key;
+    QString m_srcPath;
+    QPixmap m_src;
     QPixmap m_pm;
 };
 
@@ -789,48 +776,26 @@ QWidget* BloqueWindow::makeVideos()
     auto* v = new QVBoxLayout(w);
     v->setContentsMargins(0, 0, 0, 0);
     v->setSpacing(12);
-    v->addWidget(title(tr("Videos y noticias"), tr("Toca un video o una noticia para abrirlo directamente.")));
+    v->addWidget(title(tr("Noticias"), tr("Novedades oficiales de Minecraft. Toca una noticia para leerla.")));
     auto* bar = new QHBoxLayout();
-    m_vidTabs = new QButtonGroup(w);
-    m_vidTabs->setExclusive(true);
-    m_vidStack = new QStackedWidget(w);
-    const char* names[3] = { "Vegetta777", "Pacheco Cara Floja", "Noticias de Minecraft" };
-    for (int i = 0; i < 3; ++i) {
-        auto* b = new QPushButton(tr(names[i]), w);
-        b->setCheckable(true);
-        b->setProperty("seg", true);
-        m_vidTabs->addButton(b, i);
-        bar->addWidget(b);
-        connect(b, &QPushButton::clicked, this, [this, i]() {
-            m_vidStack->setCurrentIndex(i);
-            loadFeed(i);
-        });
-        auto* host = new QWidget();
-        auto* hv = new QVBoxLayout(host);
-        hv->setContentsMargins(0, 0, 0, 0);
-        auto* gw = new QWidget(host);
-        m_vidGrid[i] = new QGridLayout(gw);
-        m_vidGrid[i]->setContentsMargins(0, 0, 0, 0);
-        m_vidGrid[i]->setSpacing(12);
-        hv->addWidget(gw);
-        hv->addStretch(1);
-        m_vidStack->addWidget(wrapScroll(host));
-    }
-    m_vidTabs->button(0)->setChecked(true);
     bar->addStretch(1);
-    bar->addWidget(action(w, tr("Abrir canal"), false, [this]() {
-        const int i = m_vidTabs->checkedId();
-        if (i >= 0 && i < 2)
-            QDesktopServices::openUrl(QUrl(kFeeds[i].channel));
-        else
-            QDesktopServices::openUrl(QUrl("https://www.minecraft.net/en-us/articles"));
-    }, "video"));
-    bar->addWidget(action(w, tr("Buscar en YouTube"), false, [this]() {
-        const int i = m_vidTabs->checkedId();
-        const QString q = i == 1 ? QString::fromLatin1(kFeeds[1].search) : (i == 0 ? QString::fromLatin1(kFeeds[0].search) : QString("minecraft novedades actualizacion"));
-        QDesktopServices::openUrl(QUrl("https://www.youtube.com/results?search_query=" + QString::fromLatin1(QUrl::toPercentEncoding(q))));
-    }, "search"));
+    bar->addWidget(action(w, tr("Actualizar"), false, [this]() {
+        m_vidLoaded[2] = false;
+        loadFeed(2);
+    }, "refresh"));
+    bar->addWidget(action(w, tr("Abrir minecraft.net"), false, []() { QDesktopServices::openUrl(QUrl("https://www.minecraft.net/en-us/articles")); }, "news"));
     v->addLayout(bar);
+    m_vidStack = new QStackedWidget(w);
+    auto* host = new QWidget();
+    auto* hv = new QVBoxLayout(host);
+    hv->setContentsMargins(0, 0, 0, 0);
+    auto* gw = new QWidget(host);
+    m_vidGrid[2] = new QGridLayout(gw);
+    m_vidGrid[2]->setContentsMargins(0, 0, 0, 0);
+    m_vidGrid[2]->setSpacing(12);
+    hv->addWidget(gw);
+    hv->addStretch(1);
+    m_vidStack->addWidget(wrapScroll(host));
     v->addWidget(m_vidStack, 1);
     return w;
 }
@@ -929,7 +894,7 @@ QWidget* BloqueWindow::makeSettings()
     const struct {
         const char* id;
         const char* name;
-    } themes[] = { { "modern", "Moderno" }, { "modrinth", "Modrinth" }, { "glass", "iOS 26 Cristal" }, { "steam", "Steam" }, { "minecraft", "Minecraft" }, { "custom", "Personalizado" } };
+    } themes[] = { { "modern", "Moderno" }, { "modrinth", "Modrinth" }, { "custom", "Personalizado" } };
     for (const auto& t : themes)
         themeBox->addItem(tr(t.name), QString::fromLatin1(t.id));
     themeBox->setCurrentIndex(qMax(0, themeBox->findData(cfg.themeId())));
@@ -981,6 +946,21 @@ QWidget* BloqueWindow::makeSettings()
     bgRow->addStretch(1);
     av->addWidget(label(tr("Fondo del launcher")), r, 0);
     av->addLayout(bgRow, r++, 1);
+
+    auto* blur = new QSlider(Qt::Horizontal, ap);
+    blur->setRange(0, 100);
+    blur->setValue(cfg.value("bg_blur", 0).toInt());
+    auto* blurLbl = new QLabel(QString::number(blur->value()), ap);
+    blurLbl->setMinimumWidth(30);
+    connect(blur, &QSlider::valueChanged, this, [blurLbl](int val) {
+        blurLbl->setText(QString::number(val));
+        Sagiri::Config::get().setValue("bg_blur", val);
+    });
+    auto* blurRow = new QHBoxLayout();
+    blurRow->addWidget(blur, 1);
+    blurRow->addWidget(blurLbl);
+    av->addWidget(label(tr("Difuminado de la imagen de fondo")), r, 0);
+    av->addLayout(blurRow, r++, 1);
 
     auto* alpha = new QSlider(Qt::Horizontal, ap);
     alpha->setRange(0, 100);
@@ -1045,6 +1025,23 @@ QWidget* BloqueWindow::makeSettings()
     auto* ramInfo = new QLabel(tr("Tu PC tiene %1 GB de RAM. Con 4 a 8 GB de memoria maxima Minecraft con mods suele ir bien.").arg(QString::number(totalGb, 'f', 1)), ja);
     ramInfo->setWordWrap(true);
     ramInfo->setStyleSheet("color:#9aa7c7;");
+    auto* conc = new QSlider(Qt::Horizontal, ja);
+    conc->setRange(1, 32);
+    conc->setValue(qBound(1, settings->get("NumberOfConcurrentDownloads").toInt(), 32));
+    auto* concLbl = new QLabel(QString::number(conc->value()), ja);
+    concLbl->setMinimumWidth(30);
+    connect(conc, &QSlider::valueChanged, this, [concLbl](int val) {
+        concLbl->setText(QString::number(val));
+        APPLICATION->settings()->set("NumberOfConcurrentDownloads", val);
+    });
+    auto* concBox = new QWidget(ja);
+    auto* concRow = new QHBoxLayout(concBox);
+    concRow->setContentsMargins(0, 0, 0, 0);
+    concRow->addWidget(conc, 1);
+    concRow->addWidget(concLbl);
+    auto* concInfo = new QLabel(tr("Archivos que se descargan a la vez al instalar modpacks y juegos. Mas = mas rapido (si tu internet aguanta)."), ja);
+    concInfo->setWordWrap(true);
+    concInfo->setStyleSheet("color:#9aa7c7;");
     auto* javaPath = new QLineEdit(settings->get("JavaPath").toString(), ja);
     javaPath->setPlaceholderText(tr("vacio = automatico"));
     connect(javaPath, &QLineEdit::editingFinished, this, [javaPath]() { APPLICATION->settings()->set("JavaPath", javaPath->text()); });
@@ -1061,12 +1058,15 @@ QWidget* BloqueWindow::makeSettings()
     jl->addWidget(new QLabel(tr("Memoria maxima"), ja), 1, 0);
     jl->addWidget(maxMem, 1, 1);
     jl->addWidget(ramInfo, 2, 1);
-    jl->addWidget(new QLabel(tr("Ruta de Java"), ja), 3, 0);
-    jl->addWidget(javaPath, 3, 1);
-    jl->addWidget(new QLabel(tr("Argumentos de Java"), ja), 4, 0);
-    jl->addWidget(jvm, 4, 1);
-    jl->addWidget(console, 5, 0, 1, 2);
-    jl->addWidget(closeAfter, 6, 0, 1, 2);
+    jl->addWidget(new QLabel(tr("Descargas a la vez"), ja), 3, 0);
+    jl->addWidget(concBox, 3, 1);
+    jl->addWidget(concInfo, 4, 1);
+    jl->addWidget(new QLabel(tr("Ruta de Java"), ja), 5, 0);
+    jl->addWidget(javaPath, 5, 1);
+    jl->addWidget(new QLabel(tr("Argumentos de Java"), ja), 6, 0);
+    jl->addWidget(jvm, 6, 1);
+    jl->addWidget(console, 7, 0, 1, 2);
+    jl->addWidget(closeAfter, 8, 0, 1, 2);
     jl->setColumnStretch(1, 1);
     addSection(ja, tr("Java y juego"), "gear");
 
@@ -1075,6 +1075,12 @@ QWidget* BloqueWindow::makeSettings()
     auto* abl = new QVBoxLayout(ab);
     abl->setAlignment(Qt::AlignTop);
     abl->addWidget(new QLabel(tr("<h3>SagiriPrism</h3><p>Hecho sobre Prism Launcher (GPL-3.0). Uso personal.</p>")));
+    abl->addWidget(action(ab, tr("Crear acceso directo en el escritorio"), false, [this]() {
+        toast(Sagiri::createDesktopShortcut() ? tr("Acceso directo creado en el escritorio.") : tr("No se pudo crear el acceso directo."));
+    }, "plus"));
+    abl->addWidget(action(ab, tr("Crear acceso directo en el menu Inicio"), false, [this]() {
+        toast(Sagiri::createStartMenuShortcut() ? tr("Acceso directo creado en el menu Inicio.") : tr("No se pudo crear el acceso directo."));
+    }, "plus"));
     abl->addWidget(action(ab, tr("Ajustes avanzados de Prism (ventana clasica)"), false, [this]() { QMetaObject::invokeMethod(m_classic, "on_actionSettings_triggered"); }));
     addSection(ab, tr("Acerca de"), "news");
 
@@ -1184,7 +1190,8 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     rl->addWidget(railBtn("play", tr("Inicio"), PageLibrary));
     rl->addWidget(railBtn("store", tr("Descubrir contenido"), PageDiscover));
     rl->addWidget(railBtn("shirt", tr("Skins"), PageSkins));
-    rl->addWidget(railBtn("video", tr("Videos y noticias"), PageVideos));
+    rl->addWidget(railBtn("camera", tr("Capturas"), PageShots));
+    rl->addWidget(railBtn("news", tr("Noticias"), PageVideos));
     auto* sep = new QFrame(rail);
     sep->setFrameShape(QFrame::HLine);
     sep->setStyleSheet("color:rgba(255,255,255,0.12);");
@@ -1234,12 +1241,21 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     m_pages->addWidget(new DownloadsPage());  // 7
     m_others = new OtherLaunchersPage();
     m_pages->addWidget(m_others);  // 8
+    m_shots = new ScreenshotsPage();
+    m_pages->addWidget(m_shots);  // 9
+    connect(m_shots, &ScreenshotsPage::toast, this, [this](const QString& t) { toast(t); });
     connect(m_others, &OtherLaunchersPage::toast, this, [this](const QString& t) { toast(t); });
     connect(m_others, &OtherLaunchersPage::changed, this, [this]() {
         refresh();
         QTimer::singleShot(600, this, [this]() { checkOthers(); });
     });
     QTimer::singleShot(1500, this, [this]() { checkOthers(); });  // busca instancias de otros launchers al iniciar
+    QTimer::singleShot(700, this, [this]() { showSetupIfNeeded(); });  // bienvenida con accesos directos (solo la primera vez)
+    if (!Sagiri::Config::get().value("dl_tuned", false).toBool()) {  // descargas mas rapidas: 16 archivos a la vez en lugar de 6
+        if (APPLICATION->settings()->get("NumberOfConcurrentDownloads").toInt() < 16)
+            APPLICATION->settings()->set("NumberOfConcurrentDownloads", 16);
+        Sagiri::Config::get().setValue("dl_tuned", true);
+    }
 
     connect(m_instPage, &InstancePage::backRequested, this, [this]() { go(PageLibrary); });
     connect(m_instPage, &InstancePage::playRequested, this, [this](const QString& id) { launch(id); });
@@ -1258,6 +1274,7 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     });
     connect(m_instPage, &InstancePage::iconRequested, this, [this](const QString& id) { changeIcon(id); });
     connect(m_instPage, &InstancePage::deleteRequested, this, [this](const QString& id) { deleteInstance(id); });
+    connect(m_instPage, &InstancePage::renameRequested, this, [this](const QString& id) { renameInstance(id); });
     connect(m_instPage, &InstancePage::toast, this, [this](const QString& t) { toast(t); });
     connect(m_skins, &SkinsPage::toast, this, [this](const QString& t) { toast(t); });
     connect(APPLICATION->instances(), &InstanceList::instancesChanged, this, [this]() { refresh(); });
@@ -1329,11 +1346,13 @@ void BloqueWindow::go(int page, bool record)
     if (page == PageSkins)
         m_skins->reload();
     if (page == PageVideos)
-        loadFeed(m_vidTabs->checkedId() < 0 ? 0 : m_vidTabs->checkedId());
+        loadFeed(2);
     if (page == PageLibrary)
         rebuildLibrary();
     if (page == PageOthers)
         m_others->rescan();
+    if (page == PageShots)
+        m_shots->reload();
 }
 
 void BloqueWindow::restoreEntry(const QPair<int, QString>& e)
@@ -1369,9 +1388,9 @@ void BloqueWindow::updateNavButtons()
 
 void BloqueWindow::updateCrumb()
 {
-    static const char* names[9] = { "Inicio", "Descubrir contenido", "Selector de skin", "Videos y noticias", "Cuenta", "Configuracion", "", "Descargas", "Otros launchers" };
-    static const char* icons[9] = { "play", "store", "shirt", "video", "user", "gear", "box", "download", "box" };
-    const int p = qBound(0, m_pages->currentIndex(), 8);
+    static const char* names[10] = { "Inicio", "Descubrir contenido", "Selector de skin", "Noticias", "Cuenta", "Configuracion", "", "Descargas", "Otros launchers", "Capturas" };
+    static const char* icons[10] = { "play", "store", "shirt", "news", "user", "gear", "box", "download", "box", "camera" };
+    const int p = qBound(0, m_pages->currentIndex(), 9);
     QString text = tr(names[p]);
     if (p == PageInstance) {
         if (auto* inst = APPLICATION->instances()->getInstanceById(m_curInst))
@@ -1380,6 +1399,44 @@ void BloqueWindow::updateCrumb()
     m_crumbText->setText(text);
     m_crumbIcon->setPixmap(Sagiri::icon(icons[p], Qt::white, 18).pixmap(18, 18));
     setWindowTitle(text);
+}
+
+void BloqueWindow::renameInstance(const QString& id)
+{
+    auto* inst = APPLICATION->instances()->getInstanceById(id);
+    if (!inst)
+        return;
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, tr("Renombrar instancia"), tr("Nuevo nombre:"), QLineEdit::Normal, inst->name(), &ok).trimmed();
+    if (!ok || name.isEmpty() || name == inst->name())
+        return;
+    inst->setName(name);
+    refresh();
+    if (m_curInst == id)
+        m_instPage->setInstance(id);
+    toast(tr("Instancia renombrada a \"%1\".").arg(name));
+}
+
+void BloqueWindow::showSetupIfNeeded()
+{
+#ifdef Q_OS_WIN
+    auto& cfg = Sagiri::Config::get();
+    if (cfg.value("setup_done", false).toBool())
+        return;
+    cfg.setValue("setup_done", true);  // solo se pregunta una vez; si algo falla, no vuelve a molestar
+    SetupDialog dlg(this);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    QStringList done, failed;
+    if (dlg.wantsDesktop())
+        (Sagiri::createDesktopShortcut() ? done : failed) << tr("escritorio");
+    if (dlg.wantsStartMenu())
+        (Sagiri::createStartMenuShortcut() ? done : failed) << tr("menu Inicio");
+    if (!done.isEmpty())
+        toast(tr("Acceso directo creado: %1.").arg(done.join(", ")));
+    if (!failed.isEmpty())
+        toast(tr("No se pudo crear el acceso directo: %1.").arg(failed.join(", ")));
+#endif
 }
 
 void BloqueWindow::checkOthers()
@@ -1683,6 +1740,7 @@ void BloqueWindow::rebuildLibrary()
             connect(c, &QWidget::customContextMenuRequested, this, [this, id, c](const QPoint& pos) {
                 Sagiri::CardMenu menu(this);
                 QAction* play = menu.addAction(Sagiri::icon("play", Qt::white, 18), tr("Jugar"));
+                QAction* rename = menu.addAction(Sagiri::icon("edit", Qt::white, 18), tr("Renombrar"));
                 QAction* open = menu.addAction(Sagiri::icon("box", Qt::white, 18), tr("Abrir instancia"));
                 QAction* folder = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Abrir carpeta"));
                 QAction* icon = menu.addAction(Sagiri::icon("image", Qt::white, 18), tr("Cambiar icono"));
@@ -1692,6 +1750,8 @@ void BloqueWindow::rebuildLibrary()
                 QAction* chosen = menu.exec(c->mapToGlobal(pos));
                 if (chosen == play)
                     launch(id);
+                else if (chosen == rename)
+                    renameInstance(id);
                 else if (chosen == open)
                     openInstance(id);
                 else if (chosen == folder)

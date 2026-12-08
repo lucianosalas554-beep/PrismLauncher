@@ -4,6 +4,8 @@
 #pragma once
 
 #include <QDialog>
+#include <QDateTime>
+#include <QPixmap>
 #include <QHash>
 #include <QImage>
 #include <QJsonArray>
@@ -30,7 +32,14 @@ class QLabel;
 class QLineEdit;
 class QListWidget;
 class QPlainTextEdit;
+class QKeyEvent;
+class QResizeEvent;
 class QProgressBar;
+class QComboBox;
+class QStackedWidget;
+namespace Sagiri {
+class SkinView;
+}
 class QPushButton;
 class QStackedWidget;
 class QVBoxLayout;
@@ -47,6 +56,7 @@ class InstancePage : public QWidget {
     void playRequested(const QString& id);
     void exploreRequested(const QString& id);
     void advancedRequested(const QString& id);
+    void renameRequested(const QString& id);
     void iconRequested(const QString& id);
     void deleteRequested(const QString& id);
     void toast(const QString& text);
@@ -54,6 +64,10 @@ class InstancePage : public QWidget {
    private:
     void reloadContent();
     void loadEmbedded();
+    void checkUpdates();
+    void updateOne(const QString& path);
+    void updateAll();
+    void markUpdates();
     void addRow(const QString& path, const QString& kind);
     void applyFilter();
     void lookupHashes();
@@ -64,6 +78,9 @@ class InstancePage : public QWidget {
     void loadLog();
 
     QString m_id;
+    QHash<QString, QJsonObject> m_updates;
+    QPushButton* m_updBtn = nullptr;
+    bool m_reloadPending = false;
     QLabel* m_icon = nullptr;
     QLabel* m_name = nullptr;
     QLabel* m_meta = nullptr;
@@ -122,14 +139,13 @@ class SkinsPage : public QWidget, public SkinProvider {
     bool m_dirty = false;
     QPushButton* m_wideBtn = nullptr;
     QPushButton* m_slimBtn = nullptr;
-    QHBoxLayout* m_capeRow = nullptr;
+    QGridLayout* m_capeGrid = nullptr;
     QHash<QString, QImage> m_capes;
     QHash<QString, QString> m_capeNames;
     QLabel* m_pill = nullptr;
     QWidget* m_applyRow = nullptr;
     QLabel* m_tag = nullptr;
-    SkinOpenGLWindow* m_preview = nullptr;
-    QLabel* m_previewLabel = nullptr;
+    Sagiri::SkinView* m_view = nullptr;
     QWidget* m_gridHost = nullptr;
     QGridLayout* m_grid = nullptr;
     QLabel* m_info = nullptr;
@@ -197,4 +213,52 @@ class OtherLaunchersPage : public QWidget {
     Sagiri::ExternalScan m_scan;
     QVBoxLayout* m_list = nullptr;
     QLabel* m_info = nullptr;
+};
+
+// Pagina de capturas de pantalla del juego (de todas tus instancias).
+class ScreenshotsPage : public QWidget {
+    Q_OBJECT
+   public:
+    explicit ScreenshotsPage(QWidget* parent = nullptr);
+    void reload();
+
+   signals:
+    void toast(const QString& text);
+
+   protected:
+    void keyPressEvent(QKeyEvent* e) override;
+    void resizeEvent(QResizeEvent* e) override;
+
+   private:
+    struct Shot {
+        QString path, instance;
+        QDateTime when;
+    };
+    void rebuildGrid();
+    void openViewer(int index);
+    void showShot(int index);
+    QComboBox* m_filter = nullptr;
+    QStackedWidget* m_stack = nullptr;
+    QGridLayout* m_grid = nullptr;
+    QLabel* m_info = nullptr;
+    QLabel* m_big = nullptr;
+    QLabel* m_caption = nullptr;
+    QPixmap m_bigPm;
+    QList<Shot> m_shots;
+    QList<Shot> m_visible;
+    int m_cur = -1;
+    int m_token = 0;
+};
+
+// Menu de bienvenida (primer inicio): pregunta si quieres accesos directos.
+class SetupDialog : public QDialog {
+    Q_OBJECT
+   public:
+    explicit SetupDialog(QWidget* parent = nullptr);
+    bool wantsDesktop() const { return m_desktop; }
+    bool wantsStartMenu() const { return m_start; }
+
+   private:
+    bool m_desktop = true;
+    bool m_start = false;
 };
