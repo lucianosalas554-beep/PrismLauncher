@@ -2048,8 +2048,8 @@ void OtherLaunchersPage::rebuild()
     m_list->addStretch(1);
 }
 
-// ================================================================= ScreenshotsPage
-ScreenshotsPage::ScreenshotsPage(QWidget* parent) : QWidget(parent)
+// ================================================================= SagiriShotsPage
+SagiriShotsPage::SagiriShotsPage(QWidget* parent) : QWidget(parent)
 {
     setFocusPolicy(Qt::StrongFocus);
     auto* root = new QVBoxLayout(this);
@@ -2126,7 +2126,7 @@ ScreenshotsPage::ScreenshotsPage(QWidget* parent) : QWidget(parent)
     m_stack->addWidget(vp);
 }
 
-void ScreenshotsPage::reload()
+void SagiriShotsPage::reload()
 {
     m_shots.clear();
     QStringList names;
@@ -2158,7 +2158,7 @@ void ScreenshotsPage::reload()
     rebuildGrid();
 }
 
-void ScreenshotsPage::rebuildGrid()
+void SagiriShotsPage::rebuildGrid()
 {
     ++m_token;
     Sagiri::clearLayout(m_grid);
@@ -2223,14 +2223,14 @@ void ScreenshotsPage::rebuildGrid()
     }));
 }
 
-void ScreenshotsPage::openViewer(int index)
+void SagiriShotsPage::openViewer(int index)
 {
     showShot(index);
     m_stack->setCurrentIndex(1);
     setFocus();
 }
 
-void ScreenshotsPage::showShot(int index)
+void SagiriShotsPage::showShot(int index)
 {
     if (index < 0 || index >= m_visible.size())
         return;
@@ -2244,14 +2244,14 @@ void ScreenshotsPage::showShot(int index)
     });
 }
 
-void ScreenshotsPage::resizeEvent(QResizeEvent* e)
+void SagiriShotsPage::resizeEvent(QResizeEvent* e)
 {
     QWidget::resizeEvent(e);
     if (m_stack->currentIndex() == 1 && !m_bigPm.isNull())
         m_big->setPixmap(m_bigPm.scaled(m_big->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
 }
 
-void ScreenshotsPage::keyPressEvent(QKeyEvent* e)
+void SagiriShotsPage::keyPressEvent(QKeyEvent* e)
 {
     if (m_stack->currentIndex() == 1) {
         if (e->key() == Qt::Key_Left) {

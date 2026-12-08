@@ -17,7 +17,7 @@
 class InstancePage;
 class MainWindow;
 class OtherLaunchersPage;
-class ScreenshotsPage;
+class SagiriShotsPage;
 class SkinsPage;
 class QButtonGroup;
 class QCheckBox;
@@ -101,7 +101,7 @@ class BloqueWindow : public QMainWindow {
     QPushButton* m_avatarBtn = nullptr;
     QPushButton* m_dlBtn = nullptr;
     OtherLaunchersPage* m_others = nullptr;
-    ScreenshotsPage* m_shots = nullptr;
+    SagiriShotsPage* m_shots = nullptr;
     QWidget* m_othersBanner = nullptr;
     QLabel* m_othersText = nullptr;
     int m_othersPending = 0;

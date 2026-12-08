@@ -1241,9 +1241,9 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     m_pages->addWidget(new DownloadsPage());  // 7
     m_others = new OtherLaunchersPage();
     m_pages->addWidget(m_others);  // 8
-    m_shots = new ScreenshotsPage();
+    m_shots = new SagiriShotsPage();
     m_pages->addWidget(m_shots);  // 9
-    connect(m_shots, &ScreenshotsPage::toast, this, [this](const QString& t) { toast(t); });
+    connect(m_shots, &SagiriShotsPage::toast, this, [this](const QString& t) { toast(t); });
     connect(m_others, &OtherLaunchersPage::toast, this, [this](const QString& t) { toast(t); });
     connect(m_others, &OtherLaunchersPage::changed, this, [this]() {
         refresh();

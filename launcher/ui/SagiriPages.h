@@ -216,10 +216,10 @@ class OtherLaunchersPage : public QWidget {
 };
 
 // Pagina de capturas de pantalla del juego (de todas tus instancias).
-class ScreenshotsPage : public QWidget {
+class SagiriShotsPage : public QWidget {
     Q_OBJECT
    public:
-    explicit ScreenshotsPage(QWidget* parent = nullptr);
+    explicit SagiriShotsPage(QWidget* parent = nullptr);
     void reload();
 
    signals:
