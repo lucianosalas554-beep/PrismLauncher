@@ -138,6 +138,7 @@ class Http : public QObject {
     static Http& get();
     void bytes(const QUrl& url, QObject* ctx, const std::function<void(const QByteArray&)>& cb);
     void json(const QUrl& url, QObject* ctx, const std::function<void(const QJsonDocument&)>& cb);
+    void jsonKeyed(const QUrl& url, const QByteArray& apiKey, QObject* ctx, const std::function<void(const QJsonDocument&, int)>& cb);
     void download(const QUrl& url, QObject* ctx, const std::function<void(qint64, qint64)>& progress, const std::function<void(const QByteArray&)>& done);
     void pixmap(const QUrl& url, QObject* ctx, const std::function<void(const QPixmap&)>& cb);
     void post(const QUrl& url, const QByteArray& body, QObject* ctx, const std::function<void(const QJsonDocument&)>& cb);

@@ -670,6 +670,21 @@ void Http::json(const QUrl& url, QObject* ctx, const std::function<void(const QJ
     bytes(url, ctx, [cb](const QByteArray& b) { cb(b.isEmpty() ? QJsonDocument() : QJsonDocument::fromJson(b)); });
 }
 
+// Peticion con clave de API (CurseForge). El segundo parametro del aviso es el codigo HTTP (0 si no hubo conexion).
+void Http::jsonKeyed(const QUrl& url, const QByteArray& apiKey, QObject* ctx, const std::function<void(const QJsonDocument&, int)>& cb)
+{
+    QNetworkRequest r = makeRequest(url);
+    r.setRawHeader("x-api-key", apiKey);
+    r.setRawHeader("Accept", "application/json");
+    auto* reply = m_nam.get(r);
+    connect(reply, &QNetworkReply::finished, ctx, [reply, cb]() {
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray b = reply->readAll();
+        cb(b.isEmpty() ? QJsonDocument() : QJsonDocument::fromJson(b), status);
+    });
+    connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+}
+
 void Http::post(const QUrl& url, const QByteArray& body, QObject* ctx, const std::function<void(const QJsonDocument&)>& cb)
 {
     QNetworkRequest r = makeRequest(url);

@@ -76,12 +76,18 @@ class BloqueWindow : public QMainWindow {
     void createInstance();
     void renameInstance(const QString& id);
     void showSetupIfNeeded();
-    void importModpack(const QString& path, const QString& name, int hubId = 0);
+    void importModpack(const QString& path, const QString& name, int hubId = 0, const QString& iconKey = QString());
     QString pickInstance();
 
     void rebuildCategories();
     void loadDiscover(bool reset);
-    void installModpack(const QString& projectId, const QString& title);
+    void installModpack(const QString& projectId, const QString& title, const QString& iconUrl = QString());
+    void installCurseForgeModpack(const QString& modId, const QString& name, const QString& iconUrl);
+    void installCurseForge(const QString& modId, const QString& type, const QString& instId, const QString& name, const QString& website);
+    void loadCurseForge(int token);
+    void setSource(const QString& src);
+    void fetchPackIcon(const QString& url, const QString& key, const std::function<void(const QString&)>& done);
+    void applyModpackIcons();
     void installProject(const QString& projectId, const QString& type, const QString& instId, const QString& title);
     void fetchVersion(const QString& projectId, const QString& type, const QString& mc, const QString& loader, bool filtered,
                       const std::function<void(const QJsonObject&)>& cb);
@@ -121,6 +127,11 @@ class BloqueWindow : public QMainWindow {
     SkinsPage* m_skins = nullptr;
 
     QString m_dType = "modpack";
+    QString m_dSource = "modrinth";
+    QPushButton* m_srcMr = nullptr;
+    QPushButton* m_srcCf = nullptr;
+    QWidget* m_dCatLabel = nullptr;
+    QWidget* m_dCatHost = nullptr;
     QLineEdit* m_dSearch = nullptr;
     QComboBox* m_dSort = nullptr;
     QComboBox* m_dLimit = nullptr;

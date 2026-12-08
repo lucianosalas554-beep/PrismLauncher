@@ -44,6 +44,7 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QTemporaryDir>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QVBoxLayout>
@@ -51,6 +52,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <memory>
 
 #include "Application.h"
 #include "HardwareInfo.h"
@@ -1042,6 +1044,9 @@ QWidget* BloqueWindow::makeSettings()
     auto* concInfo = new QLabel(tr("Archivos que se descargan a la vez al instalar modpacks y juegos. Mas = mas rapido (si tu internet aguanta)."), ja);
     concInfo->setWordWrap(true);
     concInfo->setStyleSheet("color:#9aa7c7;");
+    auto* cfKey = new QLineEdit(settings->get("FlameKeyOverride").toString(), ja);
+    cfKey->setPlaceholderText(tr("Clave de la API de CurseForge (gratis en console.curseforge.com)"));
+    connect(cfKey, &QLineEdit::editingFinished, this, [cfKey]() { APPLICATION->settings()->set("FlameKeyOverride", cfKey->text().trimmed()); });
     auto* javaPath = new QLineEdit(settings->get("JavaPath").toString(), ja);
     javaPath->setPlaceholderText(tr("vacio = automatico"));
     connect(javaPath, &QLineEdit::editingFinished, this, [javaPath]() { APPLICATION->settings()->set("JavaPath", javaPath->text()); });
@@ -1067,6 +1072,8 @@ QWidget* BloqueWindow::makeSettings()
     jl->addWidget(jvm, 6, 1);
     jl->addWidget(console, 7, 0, 1, 2);
     jl->addWidget(closeAfter, 8, 0, 1, 2);
+    jl->addWidget(new QLabel(tr("Clave de CurseForge"), ja), 9, 0);
+    jl->addWidget(cfKey, 9, 1);
     jl->setColumnStretch(1, 1);
     addSection(ja, tr("Java y juego"), "gear");
 
@@ -1250,6 +1257,7 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
         QTimer::singleShot(600, this, [this]() { checkOthers(); });
     });
     QTimer::singleShot(1500, this, [this]() { checkOthers(); });  // busca instancias de otros launchers al iniciar
+    QTimer::singleShot(2600, this, [this]() { applyModpackIcons(); });  // icono de los modpacks de Modrinth ya instalados
     QTimer::singleShot(700, this, [this]() { showSetupIfNeeded(); });  // bienvenida con accesos directos (solo la primera vez)
     if (!Sagiri::Config::get().value("dl_tuned", false).toBool()) {  // descargas mas rapidas: 16 archivos a la vez en lugar de 6
         if (APPLICATION->settings()->get("NumberOfConcurrentDownloads").toInt() < 16)
@@ -1803,6 +1811,20 @@ QWidget* BloqueWindow::makeDiscover()
     }
     grp->button(0)->setChecked(true);
     tabs->addStretch(1);
+    auto* srcGrp = new QButtonGroup(w);
+    srcGrp->setExclusive(true);
+    m_srcMr = new QPushButton("Modrinth", w);
+    m_srcCf = new QPushButton("CurseForge", w);
+    for (auto* sb : { m_srcMr, m_srcCf }) {
+        sb->setCheckable(true);
+        sb->setProperty("seg", true);
+        sb->setCursor(Qt::PointingHandCursor);
+        srcGrp->addButton(sb);
+        tabs->addWidget(sb);
+    }
+    m_srcMr->setChecked(true);
+    connect(m_srcMr, &QPushButton::clicked, this, [this]() { setSource("modrinth"); });
+    connect(m_srcCf, &QPushButton::clicked, this, [this]() { setSource("curseforge"); });
     main->addLayout(tabs);
 
     m_dTargetRow = new QWidget(w);
@@ -1880,8 +1902,10 @@ QWidget* BloqueWindow::makeDiscover()
     m_dLoader->addItem("NeoForge", "neoforge");
     m_dLoader->addItem("Quilt", "quilt");
     fv->addWidget(m_dLoader);
-    fv->addWidget(new QLabel(tr("<b>Categoria</b>"), fp));
+    m_dCatLabel = new QLabel(tr("<b>Categoria</b>"), fp);
+    fv->addWidget(m_dCatLabel);
     auto* catHost = new QWidget(fp);
+    m_dCatHost = catHost;
     m_dCats = new QVBoxLayout(catHost);
     m_dCats->setContentsMargins(0, 0, 0, 0);
     fv->addWidget(catHost);
@@ -1947,6 +1971,10 @@ void BloqueWindow::loadDiscover(bool reset)
     if (reset)
         m_dPage = 0;
     const int token = ++m_dToken;
+    if (m_dSource == "curseforge") {
+        loadCurseForge(token);
+        return;
+    }
     QJsonArray facets;
     auto group = [&facets](const QString& f) {
         QJsonArray g;
@@ -1991,12 +2019,13 @@ void BloqueWindow::loadDiscover(bool reset)
         for (const auto& hv : hits) {
             const QJsonObject h = hv.toObject();
             const QString id = h.value("project_id").toString(), name = h.value("title").toString(), type = m_dType;
+            const QString iconUrl = h.value("icon_url").toString();
             QString btn = tr("Instalar");
             if (type != "modpack")
                 btn = m_dInstId.isEmpty() ? tr("Anadir a una instancia") : tr("Anadir a la instancia");
-            auto* rowW = discoverRow(host, h, btn, [this, id, name, type]() {
+            auto* rowW = discoverRow(host, h, btn, [this, id, name, type, iconUrl]() {
                 if (type == "modpack") {
-                    installModpack(id, name);
+                    installModpack(id, name, iconUrl);
                     return;
                 }
                 QString inst = m_dInstId;
@@ -2018,7 +2047,7 @@ void BloqueWindow::loadDiscover(bool reset)
 }
 
 // ------------------------------------------------------------------ Modpacks
-void BloqueWindow::importModpack(const QString& path, const QString& name, int hubId)
+void BloqueWindow::importModpack(const QString& path, const QString& name, int hubId, const QString& iconKey)
 {
     QString instDir = APPLICATION->settings()->get("InstanceDir").toString();
     if (QDir::isRelativePath(instDir))
@@ -2026,7 +2055,7 @@ void BloqueWindow::importModpack(const QString& path, const QString& name, int h
     auto* task = new InstanceImportTask(QUrl::fromLocalFile(path), true, this, QMap<QString, QString>());
     task->setName(name);
     task->setGroup(APPLICATION->settings()->get("LastUsedGroupForNewInstance").toString());
-    task->setIcon("default");
+    task->setIcon(iconKey.isEmpty() ? QString("default") : iconKey);  // el icono del modpack
     task->setTargetDir(instDir);
     Task* t = APPLICATION->instances()->wrapInstanceTask(task);
     t->setParent(this);
@@ -2049,12 +2078,14 @@ void BloqueWindow::importModpack(const QString& path, const QString& name, int h
     t->start();
 }
 
-void BloqueWindow::installModpack(const QString& projectId, const QString& name)
+void BloqueWindow::installModpack(const QString& projectId, const QString& name, const QString& iconUrl)
 {
     auto& hub = Sagiri::Downloads::get();
+    auto iconKey = std::make_shared<QString>();
+    fetchPackIcon(iconUrl, "modrinth-" + projectId, [iconKey](const QString& k) { *iconKey = k; });
     const int id = hub.begin(tr("Instalando %1").arg(name), tr("Buscando la ultima version..."), {});
     go(PageDownloads);
-    Http::get().json(QUrl("https://api.modrinth.com/v2/project/" + projectId + "/version"), this, [this, name, id](const QJsonDocument& d) {
+    Http::get().json(QUrl("https://api.modrinth.com/v2/project/" + projectId + "/version"), this, [this, name, id, iconKey](const QJsonDocument& d) {
         const QJsonArray versions = d.array();
         if (versions.isEmpty()) {
             Sagiri::Downloads::get().finish(id, false, tr("No pude obtener las versiones del modpack."));
@@ -2076,7 +2107,7 @@ void BloqueWindow::installModpack(const QString& projectId, const QString& name)
         Http::get().download(
             QUrl(file.value("url").toString()), this,
             [id](qint64 a, qint64 b) { Sagiri::Downloads::get().update(id, a, b, QObject::tr("Descargando el modpack...")); },
-            [this, fname, name, id](const QByteArray& b) {
+            [this, fname, name, id, iconKey](const QByteArray& b) {
                 if (b.isEmpty()) {
                     Sagiri::Downloads::get().finish(id, false, tr("No pude descargar el modpack."));
                     return;
@@ -2090,8 +2121,356 @@ void BloqueWindow::installModpack(const QString& projectId, const QString& name)
                 f.write(b);
                 f.close();
                 Sagiri::Downloads::get().update(id, 0, 0, QObject::tr("Instalando (descargando Minecraft y los mods)..."));
-                importModpack(path, name, id);
+                importModpack(path, name, id, *iconKey);
             });
     });
 }
 
+// ------------------------------------------------------------------ iconos de modpacks
+// Descarga el icono de un modpack, lo guarda como icono de Prism y devuelve su clave (vacia si no se pudo).
+void BloqueWindow::fetchPackIcon(const QString& url, const QString& key, const std::function<void(const QString&)>& done)
+{
+    if (url.isEmpty()) {
+        done(QString());
+        return;
+    }
+    Http::get().bytes(QUrl(url), this, [key, done](const QByteArray& bytes) {
+        QImage img;
+        if (bytes.isEmpty() || !img.loadFromData(bytes)) {
+            done(QString());
+            return;
+        }
+        QTemporaryDir tmp;
+        const QString f = tmp.filePath(key + ".png");
+        if (!tmp.isValid() || !img.save(f, "PNG")) {
+            done(QString());
+            return;
+        }
+        APPLICATION->icons()->installIcon(f, key + ".png");
+        done(key);
+    });
+}
+
+// Pone el icono del modpack a las instancias de Modrinth que siguen con el icono por defecto (una sola vez por instancia).
+void BloqueWindow::applyModpackIcons()
+{
+    auto& cfg = Sagiri::Config::get();
+    QStringList tried = cfg.value("icon_tried").toStringList();
+    auto* list = APPLICATION->instances();
+    for (int i = 0; i < list->count(); ++i) {
+        auto* inst = list->at(i);
+        if (!inst->isManagedPack() || inst->getManagedPackType() != "modrinth" || inst->iconKey() != "default")
+            continue;
+        const QString iid = inst->id();
+        const QString pid = inst->getManagedPackID();
+        if (pid.isEmpty() || tried.contains(iid))
+            continue;
+        tried << iid;
+        Http::get().json(QUrl("https://api.modrinth.com/v2/project/" + pid), this, [this, iid, pid](const QJsonDocument& d) {
+            fetchPackIcon(d.object().value("icon_url").toString(), "modrinth-" + pid, [this, iid](const QString& key) {
+                if (key.isEmpty())
+                    return;
+                if (auto* in = APPLICATION->instances()->getInstanceById(iid))
+                    in->setIconKey(key);
+                QTimer::singleShot(900, this, [this]() {  // Prism tarda un momento en reconocer el icono nuevo
+                    refresh();
+                    if (m_pages->currentIndex() == PageInstance)
+                        m_instPage->setInstance(m_curInst);
+                });
+            });
+        });
+    }
+    cfg.setValue("icon_tried", tried);
+}
+
+// ------------------------------------------------------------------ CurseForge
+namespace {
+int cfLoaderType(const QString& loader)
+{
+    if (loader == "forge")
+        return 1;
+    if (loader == "fabric")
+        return 4;
+    if (loader == "quilt")
+        return 5;
+    if (loader == "neoforge")
+        return 6;
+    return 0;
+}
+
+int cfClassId(const QString& type)
+{
+    if (type == "mod")
+        return 6;
+    if (type == "resourcepack")
+        return 12;
+    if (type == "shader")
+        return 6552;
+    return 4471;  // modpacks
+}
+
+// Elige el archivo mas reciente que se pueda descargar (prefiere versiones estables).
+QJsonObject cfPickFile(const QJsonArray& files, bool* blocked)
+{
+    QJsonObject pick;
+    bool anyBlocked = false;
+    for (const auto& fv : files) {
+        const QJsonObject f = fv.toObject();
+        if (f.value("isServerPack").toBool())
+            continue;
+        if (f.value("downloadUrl").toString().isEmpty()) {
+            anyBlocked = true;
+            continue;
+        }
+        if (pick.isEmpty() || (f.value("releaseType").toInt() == 1 && pick.value("releaseType").toInt() != 1))
+            pick = f;
+    }
+    if (blocked)
+        *blocked = pick.isEmpty() && anyBlocked;
+    return pick;
+}
+}  // namespace
+
+void BloqueWindow::setSource(const QString& src)
+{
+    m_dSource = src;
+    const bool cf = (src == "curseforge");
+    m_dSearch->setPlaceholderText(cf ? tr("Buscar en CurseForge...") : tr("Buscar en Modrinth..."));
+    if (m_dCatLabel)
+        m_dCatLabel->setVisible(!cf);
+    if (m_dCatHost)
+        m_dCatHost->setVisible(!cf);
+    loadDiscover(true);
+}
+
+void BloqueWindow::loadCurseForge(int token)
+{
+    const QString key = APPLICATION->getFlameAPIKey();
+    QWidget* host = m_dRows->parentWidget();
+    auto clearRows = [this]() {
+        while (QLayoutItem* it = m_dRows->takeAt(0)) {
+            if (it->widget())
+                it->widget()->deleteLater();
+            delete it;
+        }
+    };
+    if (key.isEmpty()) {  // sin clave no se puede buscar: se explica y se puede pegar aqui mismo
+        clearRows();
+        m_dPageLabel->setText(QString());
+        m_dPrev->setEnabled(false);
+        m_dNext->setEnabled(false);
+        auto* f = new Sagiri::GlassFrame(host);
+        f->setObjectName("card");
+        auto* v = new QVBoxLayout(f);
+        v->setContentsMargins(18, 16, 18, 16);
+        v->setSpacing(10);
+        auto* t = new QLabel(tr("<b>Para buscar en CurseForge hace falta una clave de API gratuita.</b><br>"
+                                "Se saca en unos minutos en console.curseforge.com (inicia sesion, crea una clave y copiala). "
+                                "Pegala aqui y listo: se guarda en tu launcher."),
+                             f);
+        t->setWordWrap(true);
+        v->addWidget(t);
+        auto* edit = new QLineEdit(f);
+        edit->setPlaceholderText(tr("Clave de la API de CurseForge"));
+        v->addWidget(edit);
+        auto* row = new QHBoxLayout();
+        row->addWidget(action(f, tr("Obtener clave gratis"), false, []() { QDesktopServices::openUrl(QUrl("https://console.curseforge.com/")); }, "store"));
+        row->addWidget(action(f, tr("Guardar clave"), true, [this, edit]() {
+            const QString k = edit->text().trimmed();
+            if (k.isEmpty())
+                return;
+            APPLICATION->settings()->set("FlameKeyOverride", k);
+            toast(tr("Clave guardada."));
+            loadDiscover(true);
+        }, "check"));
+        row->addStretch(1);
+        v->addLayout(row);
+        m_dRows->addWidget(f);
+        m_dRows->addStretch(1);
+        return;
+    }
+    static const int kSort[5] = { 2, 6, 2, 3, 11 };  // popularidad, descargas, popularidad, actualizados, nuevos
+    const int limit = m_dLimit->currentData().toInt();
+    QUrl url("https://api.curseforge.com/v1/mods/search");
+    QUrlQuery q;
+    q.addQueryItem("gameId", "432");
+    q.addQueryItem("classId", QString::number(cfClassId(m_dType)));
+    if (!m_dSearch->text().trimmed().isEmpty())
+        q.addQueryItem("searchFilter", m_dSearch->text().trimmed());
+    q.addQueryItem("sortField", QString::number(kSort[qBound(0, m_dSort->currentIndex(), 4)]));
+    q.addQueryItem("sortOrder", "desc");
+    q.addQueryItem("pageSize", QString::number(limit));
+    q.addQueryItem("index", QString::number(qMin(m_dPage * limit, 10000 - limit)));
+    const QString ver = m_dVer->currentData().toString();
+    if (!ver.isEmpty())
+        q.addQueryItem("gameVersion", ver);
+    const int lt = cfLoaderType(m_dLoader->currentData().toString());
+    if (lt > 0 && (m_dType == "mod" || m_dType == "modpack"))
+        q.addQueryItem("modLoaderType", QString::number(lt));
+    url.setQuery(q);
+    Http::get().jsonKeyed(url, key.toUtf8(), this, [this, token, limit](const QJsonDocument& d, int status) {
+        if (token != m_dToken)
+            return;
+        while (QLayoutItem* it = m_dRows->takeAt(0)) {
+            if (it->widget())
+                it->widget()->deleteLater();
+            delete it;
+        }
+        QWidget* host = m_dRows->parentWidget();
+        const QJsonObject obj = d.object();
+        const QJsonArray data = obj.value("data").toArray();
+        m_dTotal = qMin(10000, obj.value("pagination").toObject().value("totalCount").toInt());
+        if (status == 401 || status == 403)
+            m_dRows->addWidget(new QLabel(tr("CurseForge rechazo la clave (error %1). Revisa que este bien copiada en Configuracion.").arg(status), host));
+        else if (data.isEmpty())
+            m_dRows->addWidget(new QLabel(status == 0 ? tr("No hay internet o CurseForge no responde.") : tr("No hay resultados."), host));
+        int shownRows = 0;
+        for (const auto& mv : data) {
+            const QJsonObject m = mv.toObject();
+            QJsonObject h;  // se adapta al mismo formato que los resultados de Modrinth
+            h["title"] = m.value("name").toString();
+            const QJsonArray au = m.value("authors").toArray();
+            h["author"] = au.isEmpty() ? QString() : au.first().toObject().value("name").toString();
+            h["description"] = m.value("summary").toString();
+            const QJsonObject logo = m.value("logo").toObject();
+            h["icon_url"] = logo.value("thumbnailUrl").toString().isEmpty() ? logo.value("url").toString() : logo.value("thumbnailUrl").toString();
+            h["downloads"] = m.value("downloadCount").toDouble();
+            h["follows"] = m.value("thumbsUpCount").toDouble();
+            h["date_modified"] = m.value("dateModified").toString();
+            QJsonArray cats;
+            for (const auto& cv : m.value("categories").toArray())
+                cats.append(cv.toObject().value("name").toString());
+            h["display_categories"] = cats;
+            const QString id = QString::number(m.value("id").toInt()), name = h.value("title").toString(), type = m_dType;
+            const QString iconUrl = h.value("icon_url").toString(), website = m.value("links").toObject().value("websiteUrl").toString();
+            QString btn = tr("Instalar");
+            if (type != "modpack")
+                btn = m_dInstId.isEmpty() ? tr("Anadir a una instancia") : tr("Anadir a la instancia");
+            auto* rowW = discoverRow(host, h, btn, [this, id, name, type, iconUrl, website]() {
+                if (type == "modpack") {
+                    installCurseForgeModpack(id, name, iconUrl);
+                    return;
+                }
+                QString inst = m_dInstId;
+                if (inst.isEmpty())
+                    inst = pickInstance();
+                if (inst.isEmpty())
+                    return;
+                installCurseForge(id, type, inst, name, website);
+            });
+            Sagiri::fadeIn(rowW, qMin(shownRows++ * 30, 360));
+            m_dRows->addWidget(rowW);
+        }
+        m_dRows->addStretch(1);
+        const int pages = qMax(1, (m_dTotal + limit - 1) / limit);
+        m_dPageLabel->setText(tr("Pagina %1 de %2").arg(m_dPage + 1).arg(pages));
+        m_dPrev->setEnabled(m_dPage > 0);
+        m_dNext->setEnabled(m_dPage + 1 < pages);
+    });
+}
+
+void BloqueWindow::installCurseForge(const QString& modId, const QString& type, const QString& instId, const QString& name, const QString& website)
+{
+    auto* inst = APPLICATION->instances()->getInstanceById(instId);
+    if (!inst) {
+        toast(tr("No hay una instancia elegida: crea una primero."));
+        return;
+    }
+    QString mc, loader;
+    if (auto* pp = inst->getPackProfile()) {
+        mc = pp->getComponentVersion("net.minecraft");
+        loader = loaderName(pp).toLower();
+    }
+    const QString dir = type == "mod" ? inst->modsRoot() : (type == "resourcepack" ? inst->resourcePacksDir() : inst->shaderPacksDir());
+    QUrl url("https://api.curseforge.com/v1/mods/" + modId + "/files");
+    QUrlQuery q;
+    if (!mc.isEmpty())
+        q.addQueryItem("gameVersion", mc);
+    if (type == "mod" && cfLoaderType(loader) > 0)
+        q.addQueryItem("modLoaderType", QString::number(cfLoaderType(loader)));
+    q.addQueryItem("pageSize", "30");
+    url.setQuery(q);
+    Http::get().jsonKeyed(url, APPLICATION->getFlameAPIKey().toUtf8(), this, [this, dir, name, website](const QJsonDocument& d, int) {
+        const QJsonArray files = d.object().value("data").toArray();
+        bool blocked = false;
+        const QJsonObject pick = cfPickFile(files, &blocked);
+        if (pick.isEmpty()) {
+            if (blocked && !website.isEmpty()) {
+                toast(tr("El autor de \"%1\" no permite bajarlo fuera de CurseForge: abro su pagina.").arg(name));
+                QDesktopServices::openUrl(QUrl(website));
+            } else {
+                toast(tr("No encontre una version compatible de \"%1\".").arg(name));
+            }
+            return;
+        }
+        const QString fname = pick.value("fileName").toString();
+        QString sha1;
+        for (const auto& hv : pick.value("hashes").toArray()) {
+            if (hv.toObject().value("algo").toInt() == 1)
+                sha1 = hv.toObject().value("value").toString();
+        }
+        const int id = Sagiri::Downloads::get().begin(tr("Descargando %1").arg(fname), tr("Conectando..."), {});
+        Http::get().download(
+            QUrl(pick.value("downloadUrl").toString()), this,
+            [id](qint64 a, qint64 b) { Sagiri::Downloads::get().update(id, a, b, QObject::tr("Descargando...")); },
+            [this, dir, fname, sha1, id](const QByteArray& bytes) {
+                auto& hub = Sagiri::Downloads::get();
+                if (bytes.isEmpty()) {
+                    hub.finish(id, false, tr("No pude descargar el archivo."));
+                    return;
+                }
+                if (!sha1.isEmpty() && QCryptographicHash::hash(bytes, QCryptographicHash::Sha1).toHex() != sha1.toLatin1()) {
+                    hub.finish(id, false, tr("La firma del archivo no coincide."));
+                    return;
+                }
+                QDir().mkpath(dir);
+                QFile f(QDir(dir).filePath(fname));
+                if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size()) {
+                    hub.finish(id, false, tr("No pude guardar %1").arg(fname));
+                    return;
+                }
+                f.close();
+                hub.finish(id, true, tr("Guardado en la instancia"));
+            });
+    });
+}
+
+void BloqueWindow::installCurseForgeModpack(const QString& modId, const QString& name, const QString& iconUrl)
+{
+    auto& hub = Sagiri::Downloads::get();
+    const int id = hub.begin(tr("Instalando %1").arg(name), tr("Buscando la ultima version..."), {});
+    go(PageDownloads);
+    auto iconKey = std::make_shared<QString>();
+    fetchPackIcon(iconUrl, "curseforge-" + modId, [iconKey](const QString& k) { *iconKey = k; });
+    QUrl url("https://api.curseforge.com/v1/mods/" + modId + "/files");
+    QUrlQuery q;
+    q.addQueryItem("pageSize", "20");
+    url.setQuery(q);
+    Http::get().jsonKeyed(url, APPLICATION->getFlameAPIKey().toUtf8(), this, [this, name, id, iconKey](const QJsonDocument& d, int status) {
+        bool blocked = false;
+        const QJsonObject pick = cfPickFile(d.object().value("data").toArray(), &blocked);
+        if (pick.isEmpty()) {
+            Sagiri::Downloads::get().finish(id, false, blocked ? tr("El autor no permite descargar este modpack fuera de CurseForge.") : tr("No pude obtener el modpack (error %1).").arg(status));
+            return;
+        }
+        const QString fname = pick.value("fileName").toString();
+        Http::get().download(
+            QUrl(pick.value("downloadUrl").toString()), this,
+            [id](qint64 a, qint64 b) { Sagiri::Downloads::get().update(id, a, b, QObject::tr("Descargando el modpack...")); },
+            [this, fname, name, id, iconKey](const QByteArray& bytes) {
+                if (bytes.isEmpty()) {
+                    Sagiri::Downloads::get().finish(id, false, tr("No pude descargar el modpack."));
+                    return;
+                }
+                const QString path = QDir::temp().filePath("sagiri-" + fname);
+                QFile f(path);
+                if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size()) {
+                    Sagiri::Downloads::get().finish(id, false, tr("No pude guardar el modpack descargado."));
+                    return;
+                }
+                f.close();
+                Sagiri::Downloads::get().update(id, 0, 0, QObject::tr("Instalando (Prism resuelve los mods con CurseForge)..."));
+                importModpack(path, name, id, *iconKey);
+            });
+    });
+}
