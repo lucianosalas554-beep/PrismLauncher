@@ -57,6 +57,7 @@
 #include "BaseInstance.h"
 #include "InstanceList.h"
 #include "SagiriCore.h"
+#include "ui/dialogs/MSALoginDialog.h"
 #include "archive/ArchiveReader.h"
 #include "icons/IconList.h"
 #include "minecraft/MinecraftInstance.h"
@@ -497,6 +498,70 @@ void InstancePage::applyFilter()
 }
 
 namespace {
+// Huella que usa CurseForge: MurmurHash2 (semilla 1) del archivo sin espacios ni saltos de linea.
+quint32 flameFingerprint(const QByteArray& data)
+{
+    QByteArray b;
+    b.reserve(data.size());
+    for (char ch : data) {
+        const uchar u = uchar(ch);
+        if (u != 9 && u != 10 && u != 13 && u != 32)
+            b.append(ch);
+    }
+    const quint32 m = 0x5bd1e995;
+    const int r = 24;
+    quint32 len = quint32(b.size());
+    quint32 h = 1u ^ len;
+    const uchar* p = reinterpret_cast<const uchar*>(b.constData());
+    while (len >= 4) {
+        quint32 k = quint32(p[0]) | (quint32(p[1]) << 8) | (quint32(p[2]) << 16) | (quint32(p[3]) << 24);
+        k *= m;
+        k ^= k >> r;
+        k *= m;
+        h *= m;
+        h ^= k;
+        p += 4;
+        len -= 4;
+    }
+    switch (len) {
+        case 3:
+            h ^= quint32(p[2]) << 16;
+            [[fallthrough]];
+        case 2:
+            h ^= quint32(p[1]) << 8;
+            [[fallthrough]];
+        case 1:
+            h ^= quint32(p[0]);
+            h *= m;
+    }
+    h ^= h >> 13;
+    h *= m;
+    h ^= h >> 15;
+    return h;
+}
+
+// Pone nombre, autor e icono (descargado) a una fila de contenido.
+void applyRemoteInfo(QFrame* f, const QString& name, const QString& author, const QString& iconUrl)
+{
+    if (!f)
+        return;
+    if (!name.isEmpty()) {
+        if (auto* t = f->findChild<QLabel*>("rowTitle"))
+            t->setText(QString("<b>%1</b>").arg(name.toHtmlEscaped()));
+    }
+    if (!author.isEmpty()) {
+        if (auto* s = f->findChild<QLabel*>("rowSub"))
+            s->setText(QObject::tr("por %1").arg(author));
+    }
+    if (!iconUrl.isEmpty()) {
+        QPointer<QLabel> ic = f->findChild<QLabel*>("rowIcon");
+        Sagiri::Http::get().pixmap(QUrl(iconUrl), f, [ic](const QPixmap& pm) {
+            if (ic && !pm.isNull())
+                ic->setPixmap(Sagiri::roundedPixmap(pm, 48, 48, 10));
+        });
+    }
+}
+
 struct JarInfo {
     QByteArray icon;
     QString name, author;
@@ -610,16 +675,21 @@ void InstancePage::loadEmbedded()
         watcher->deleteLater();
         if (token != m_token)
             return;
+        QList<QFrame*> missing;  // mods que no traen icono dentro del archivo
         for (auto* f : m_frames) {
             const QString p = f->property("path").toString();
             if (!infos.contains(p) || f->property("fromModrinth").toBool())
                 continue;
             const JarInfo& ji = infos.value(p);
             QPixmap pm;
+            bool gotIcon = false;
             if (!ji.icon.isEmpty() && pm.loadFromData(ji.icon)) {
                 if (auto* ic = f->findChild<QLabel*>("rowIcon"))
                     ic->setPixmap(Sagiri::roundedPixmap(pm, 48, 48, 10));
+                gotIcon = true;
             }
+            if (!gotIcon)
+                missing << f;
             if (!ji.name.isEmpty()) {
                 if (auto* t = f->findChild<QLabel*>("rowTitle"))
                     t->setText(QString("<b>%1</b>").arg(ji.name.toHtmlEscaped()));
@@ -630,6 +700,8 @@ void InstancePage::loadEmbedded()
                     s->setText(tr("por %1").arg(ji.author));
             }
         }
+        if (!missing.isEmpty())
+            fillMissingIcons(missing);
     });
     watcher->setFuture(QtConcurrent::run([paths]() {
         QMap<QString, JarInfo> m;
@@ -781,6 +853,107 @@ void InstancePage::updateAll()
     for (const QString& p : paths)
         updateOne(p);
     emit toast(tr("Actualizando %1 mods... mira la pestana Descargas.").arg(paths.size()));
+}
+
+// Mods sin icono dentro del archivo: primero se usan los datos guardados al instalar (CurseForge) y luego se busca por huella.
+void InstancePage::fillMissingIcons(const QList<QFrame*>& frames)
+{
+    auto* inst = APPLICATION->instances()->getInstanceById(m_id);
+    if (!inst)
+        return;
+    const QString metaDir = QDir(inst->instanceRoot()).filePath("sagiri-meta");
+    QList<QPointer<QFrame>> still;
+    for (QFrame* f : frames) {
+        if (f->property("fromModrinth").toBool())
+            continue;
+        QString fname = QFileInfo(f->property("path").toString()).fileName();
+        if (fname.endsWith(".disabled", Qt::CaseInsensitive))
+            fname.chop(9);
+        QFile mf(QDir(metaDir).filePath(fname + ".json"));
+        if (mf.open(QIODevice::ReadOnly)) {
+            const QJsonObject o = QJsonDocument::fromJson(mf.readAll()).object();
+            applyRemoteInfo(f, o.value("name").toString(), o.value("author").toString(), o.value("icon_url").toString());
+            continue;
+        }
+        still << QPointer<QFrame>(f);
+    }
+    lookupCurseForge(still);
+}
+
+void InstancePage::lookupCurseForge(const QList<QPointer<QFrame>>& frames)
+{
+    const QString key = APPLICATION->getFlameAPIKey();
+    if (key.isEmpty() || frames.isEmpty())
+        return;
+    QStringList paths;
+    for (const auto& f : frames) {
+        if (f)
+            paths << f->property("path").toString();
+    }
+    if (paths.isEmpty())
+        return;
+    const int token = m_token;
+    auto* watcher = new QFutureWatcher<QMap<QString, quint32>>(this);
+    connect(watcher, &QFutureWatcher<QMap<QString, quint32>>::finished, this, [this, watcher, token, key]() {
+        const QMap<QString, quint32> fps = watcher->result();
+        watcher->deleteLater();
+        if (token != m_token || fps.isEmpty())
+            return;
+        QJsonArray arr;
+        for (auto it = fps.constBegin(); it != fps.constEnd(); ++it)
+            arr.append(double(it.value()));
+        QJsonObject body;
+        body["fingerprints"] = arr;
+        Sagiri::Http::get().postKeyed(QUrl("https://api.curseforge.com/v1/fingerprints/432"), QJsonDocument(body).toJson(QJsonDocument::Compact), key.toUtf8(), this,
+                                      [this, token, key, fps](const QJsonDocument& d, int) {
+                                          if (token != m_token)
+                                              return;
+                                          QHash<quint32, int> modOf;
+                                          QJsonArray ids;
+                                          for (const auto& mv : d.object().value("data").toObject().value("exactMatches").toArray()) {
+                                              const QJsonObject m = mv.toObject();
+                                              const QJsonObject file = m.value("file").toObject();
+                                              const int modId = m.value("id").toInt() ? m.value("id").toInt() : file.value("modId").toInt();
+                                              modOf.insert(quint32(file.value("fileFingerprint").toDouble()), modId);
+                                              ids.append(modId);
+                                          }
+                                          if (modOf.isEmpty())
+                                              return;
+                                          QJsonObject body2;
+                                          body2["modIds"] = ids;
+                                          Sagiri::Http::get().postKeyed(
+                                              QUrl("https://api.curseforge.com/v1/mods"), QJsonDocument(body2).toJson(QJsonDocument::Compact), key.toUtf8(), this,
+                                              [this, token, fps, modOf](const QJsonDocument& d2, int) {
+                                                  if (token != m_token)
+                                                      return;
+                                                  QHash<int, QJsonObject> mods;
+                                                  for (const auto& mv : d2.object().value("data").toArray())
+                                                      mods.insert(mv.toObject().value("id").toInt(), mv.toObject());
+                                                  for (auto* f : m_frames) {
+                                                      const QString p = f->property("path").toString();
+                                                      if (!fps.contains(p) || f->property("fromModrinth").toBool())
+                                                          continue;
+                                                      const int modId = modOf.value(fps.value(p), 0);
+                                                      if (!mods.contains(modId))
+                                                          continue;
+                                                      const QJsonObject m = mods.value(modId);
+                                                      const QJsonArray au = m.value("authors").toArray();
+                                                      const QJsonObject logo = m.value("logo").toObject();
+                                                      applyRemoteInfo(f, m.value("name").toString(), au.isEmpty() ? QString() : au.first().toObject().value("name").toString(),
+                                                                      logo.value("thumbnailUrl").toString().isEmpty() ? logo.value("url").toString() : logo.value("thumbnailUrl").toString());
+                                                  }
+                                              });
+                                      });
+    });
+    watcher->setFuture(QtConcurrent::run([paths]() {
+        QMap<QString, quint32> out;
+        for (const QString& p : paths) {
+            QFile f(p);
+            if (f.open(QIODevice::ReadOnly))
+                out.insert(p, flameFingerprint(f.readAll()));
+        }
+        return out;
+    }));
 }
 
 void InstancePage::lookupHashes()
@@ -1186,10 +1359,9 @@ void SkinsPage::rebuild()
             pm.fill(Qt::transparent);
             QPainter p(&pm);
             p.setRenderHint(QPainter::Antialiasing);
-            p.setBrush(QColor(255, 255, 255, 46));
+            p.setBrush(Sagiri::Config::get().theme().accent);
             p.setPen(Qt::NoPen);
             p.drawEllipse(QRectF(1, 1, 26, 26));
-            Sagiri::paintGlassRim(p, QRectF(0, 0, 28, 28), 14, 1.3);
             p.setPen(QPen(QColor(255, 255, 255, 245), 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             p.drawPolyline(QPolygonF({ QPointF(8, 14), QPointF(12.5, 18.5), QPointF(20, 9) }));
             p.end();
@@ -2273,48 +2445,179 @@ void SagiriShotsPage::keyPressEvent(QKeyEvent* e)
 // ================================================================= SetupDialog
 SetupDialog::SetupDialog(QWidget* parent) : QDialog(parent)
 {
-    setWindowTitle(tr("Bienvenido a SagiriPrism"));
+    setWindowTitle(tr("Instalacion de SagiriPrism"));
     setModal(true);
-    setMinimumWidth(500);
+    setMinimumSize(660, 470);
     auto* v = new QVBoxLayout(this);
-    v->setContentsMargins(28, 24, 28, 22);
+    v->setContentsMargins(30, 26, 30, 22);
     v->setSpacing(14);
-    auto* top = new QHBoxLayout();
-    top->setSpacing(16);
-    auto* ic = new QLabel(this);
-    ic->setPixmap(Sagiri::appIcon().pixmap(64, 64));
-    top->addWidget(ic, 0, Qt::AlignTop);
-    auto* tl = new QVBoxLayout();
-    tl->addWidget(new QLabel(tr("<h1>Bienvenido a SagiriPrism</h1>"), this));
-    auto* sub = new QLabel(tr("Elige como quieres tener a mano el launcher. Despues lo puedes cambiar en Configuracion > Acerca de."), this);
-    sub->setWordWrap(true);
-    sub->setStyleSheet("color:#9aa7c7;");
-    tl->addWidget(sub);
-    top->addLayout(tl, 1);
-    v->addLayout(top);
-    auto* box = new Sagiri::GlassFrame(this);
-    box->setObjectName("card");
-    auto* bv = new QVBoxLayout(box);
-    bv->setContentsMargins(18, 14, 18, 16);
-    bv->setSpacing(12);
-    auto* d = new Sagiri::SwitchBox(tr("Crear un acceso directo en el escritorio"), box);
-    d->setChecked(true);
-    auto* s = new Sagiri::SwitchBox(tr("Crear un acceso directo en el menu Inicio"), box);
-    connect(d, &QCheckBox::toggled, this, [this](bool on) { m_desktop = on; });
-    connect(s, &QCheckBox::toggled, this, [this](bool on) { m_start = on; });
-    bv->addWidget(d);
-    bv->addWidget(s);
-    v->addWidget(box);
-    auto* note = new QLabel(tr("Si no se puede crear un acceso directo, el launcher funciona igual."), this);
-    note->setStyleSheet("color:#9aa7c7;");
-    v->addWidget(note);
-    auto* row = new QHBoxLayout();
-    row->addStretch(1);
-    row->addWidget(Sagiri::makeButton(this, tr("Ahora no"), false, [this]() {
-        m_desktop = false;
-        m_start = false;
-        reject();
-    }));
-    row->addWidget(Sagiri::makeButton(this, tr("Continuar"), true, [this]() { accept(); }, "check"));
-    v->addLayout(row);
+    m_stack = new QStackedWidget(this);
+    v->addWidget(m_stack, 1);
+
+    auto addPage = [this](const QString& title, const QString& sub) -> QVBoxLayout* {
+        auto* w = new QWidget();
+        auto* pv = new QVBoxLayout(w);
+        pv->setContentsMargins(0, 0, 0, 0);
+        pv->setSpacing(14);
+        auto* top = new QHBoxLayout();
+        top->setSpacing(16);
+        auto* ic = new QLabel(w);
+        ic->setPixmap(Sagiri::appIcon().pixmap(56, 56));
+        top->addWidget(ic, 0, Qt::AlignTop);
+        auto* tl = new QVBoxLayout();
+        tl->addWidget(new QLabel(QString("<h1>%1</h1>").arg(title.toHtmlEscaped()), w));
+        auto* s = new QLabel(sub, w);
+        s->setWordWrap(true);
+        s->setStyleSheet("color:#9aa7c7;");
+        tl->addWidget(s);
+        top->addLayout(tl, 1);
+        pv->addLayout(top);
+        m_stack->addWidget(w);
+        return pv;
+    };
+
+    // 1. bienvenida
+    {
+        auto* pv = addPage(tr("Bienvenido a SagiriPrism"), tr("Vamos a dejar todo listo en unos pasos. Despues puedes cambiar cualquier cosa en Configuracion."));
+        auto* box = new Sagiri::GlassFrame();
+        box->setObjectName("card");
+        auto* bv = new QVBoxLayout(box);
+        bv->setContentsMargins(18, 16, 18, 16);
+        bv->setSpacing(8);
+        for (const QString& line : { tr("Tus instancias, skins, capturas y noticias en un solo lugar."),
+                                     tr("Instala modpacks, mods, texturas y shaders desde Modrinth y CurseForge."),
+                                     tr("Usa tus instancias de Prism Launcher o Modrinth App sin copiar archivos.") }) {
+            auto* l = new QLabel(line, box);
+            l->setWordWrap(true);
+            bv->addWidget(l);
+        }
+        pv->addWidget(box);
+        pv->addStretch(1);
+    }
+    // 2. apariencia
+    {
+        auto* pv = addPage(tr("Elige como se ve"), tr("Toca un tema para probarlo al instante."));
+        auto* row = new QHBoxLayout();
+        row->setSpacing(16);
+        const QString current = Sagiri::Config::get().themeId();
+        const QList<QPair<QString, QString>> themes = { { "modern", tr("Moderno") }, { "modrinth", tr("Modrinth") } };
+        for (const auto& th : themes) {
+            const Sagiri::Theme t = Sagiri::presetOf(th.first);
+            auto* card = new Sagiri::LinkCard();
+            card->setObjectName("card");
+            card->setFixedSize(230, 170);
+            card->setProperty("frameAccent", true);
+            auto* cv = new QVBoxLayout(card);
+            cv->setContentsMargins(12, 12, 12, 12);
+            auto* prev = new QLabel(card);
+            QPixmap pm(206, 100);
+            pm.fill(Qt::transparent);
+            QPainter pp(&pm);
+            pp.setRenderHint(QPainter::Antialiasing);
+            pp.setPen(Qt::NoPen);
+            pp.setBrush(t.bg);
+            pp.drawRoundedRect(QRectF(0, 0, 206, 100), 12, 12);
+            pp.setBrush(t.panel2);
+            pp.drawRoundedRect(QRectF(10, 10, 60, 80), 8, 8);
+            pp.setBrush(t.panel);
+            pp.drawRoundedRect(QRectF(80, 10, 116, 40), 8, 8);
+            pp.setBrush(t.accent);
+            pp.drawRoundedRect(QRectF(80, 60, 70, 26), 13, 13);
+            pp.end();
+            prev->setPixmap(pm);
+            cv->addWidget(prev);
+            auto* name = new QLabel(QString("<b>%1</b>").arg(th.second.toHtmlEscaped()), card);
+            name->setAlignment(Qt::AlignCenter);
+            cv->addWidget(name);
+            card->setGlassRim(th.first == current);
+            m_themeCards.append(qMakePair(th.first, static_cast<QFrame*>(card)));
+            const QString id = th.first;
+            connect(card, &Sagiri::LinkCard::clicked, this, [this, id]() {
+                Sagiri::Config::get().setThemeId(id);
+                for (const auto& tc : m_themeCards)
+                    static_cast<Sagiri::GlassFrame*>(tc.second)->setGlassRim(tc.first == id);
+            });
+            row->addWidget(card);
+        }
+        row->addStretch(1);
+        pv->addLayout(row);
+        pv->addStretch(1);
+    }
+    // 3. accesos directos (solo Windows)
+#ifdef Q_OS_WIN
+    {
+        auto* pv = addPage(tr("Accesos directos"), tr("Elige donde quieres tener el launcher a mano. Si no se puede crear alguno, todo sigue funcionando igual."));
+        auto* box = new Sagiri::GlassFrame();
+        box->setObjectName("card");
+        auto* bv = new QVBoxLayout(box);
+        bv->setContentsMargins(18, 16, 18, 18);
+        bv->setSpacing(14);
+        auto* d = new Sagiri::SwitchBox(tr("Crear un acceso directo en el escritorio"), box);
+        d->setChecked(true);
+        auto* s = new Sagiri::SwitchBox(tr("Crear un acceso directo en el menu Inicio"), box);
+        connect(d, &QCheckBox::toggled, this, [this](bool on) { m_desktop = on; });
+        connect(s, &QCheckBox::toggled, this, [this](bool on) { m_start = on; });
+        bv->addWidget(d);
+        bv->addWidget(s);
+        pv->addWidget(box);
+        pv->addStretch(1);
+    }
+#else
+    m_desktop = false;
+#endif
+    // 4. cuenta de Microsoft (solo si todavia no hay una)
+    if (!APPLICATION->accounts()->anyAccountIsValid()) {
+        auto* pv = addPage(tr("Tu cuenta de Minecraft"), tr("Para jugar necesitas iniciar sesion con tu cuenta de Microsoft. Tambien puedes hacerlo mas tarde desde tu perfil."));
+        auto* box = new Sagiri::GlassFrame();
+        box->setObjectName("card");
+        auto* bv = new QVBoxLayout(box);
+        bv->setContentsMargins(18, 16, 18, 18);
+        bv->setSpacing(12);
+        m_accStatus = new QLabel(tr("Todavia no has iniciado sesion."), box);
+        m_accStatus->setStyleSheet("color:#9aa7c7;");
+        bv->addWidget(m_accStatus);
+        bv->addWidget(Sagiri::makeButton(box, tr("Iniciar sesion con Microsoft"), true, [this]() {
+            auto account = MSALoginDialog::newAccount(this);
+            if (!account)
+                return;
+            auto* accs = APPLICATION->accounts();
+            accs->addAccount(account);
+            if (accs->count() == 1)
+                accs->setDefaultAccount(account);
+            m_accStatus->setText(tr("Cuenta conectada: %1").arg(account->profileName()));
+        }, "user"), 0, Qt::AlignLeft);
+        pv->addWidget(box);
+        pv->addStretch(1);
+    }
+    // 5. listo
+    {
+        auto* pv = addPage(tr("Todo listo"), tr("SagiriPrism esta preparado. Disfruta tus partidas."));
+        pv->addStretch(1);
+    }
+
+    auto* foot = new QHBoxLayout();
+    m_step = new QLabel(this);
+    m_step->setStyleSheet("color:#9aa7c7;");
+    foot->addWidget(m_step);
+    foot->addStretch(1);
+    m_back = Sagiri::makeButton(this, tr("Atras"), false, [this]() { goTo(m_stack->currentIndex() - 1); });
+    m_next = Sagiri::makeButton(this, tr("Siguiente"), true, [this]() {
+        if (m_stack->currentIndex() + 1 >= m_stack->count())
+            accept();
+        else
+            goTo(m_stack->currentIndex() + 1);
+    });
+    foot->addWidget(m_back);
+    foot->addWidget(m_next);
+    v->addLayout(foot);
+    goTo(0);
+}
+
+void SetupDialog::goTo(int index)
+{
+    index = qBound(0, index, m_stack->count() - 1);
+    m_stack->setCurrentIndex(index);
+    m_step->setText(tr("Paso %1 de %2").arg(index + 1).arg(m_stack->count()));
+    m_back->setEnabled(index > 0);
+    m_next->setText(index + 1 >= m_stack->count() ? tr("Terminar") : tr("Siguiente"));
 }

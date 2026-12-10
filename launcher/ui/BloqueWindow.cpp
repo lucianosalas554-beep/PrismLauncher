@@ -1361,6 +1361,7 @@ void BloqueWindow::go(int page, bool record)
         m_others->rescan();
     if (page == PageShots)
         m_shots->reload();
+    rebuildRail();  // marca la instancia abierta
 }
 
 void BloqueWindow::restoreEntry(const QPair<int, QString>& e)
@@ -1427,11 +1428,10 @@ void BloqueWindow::renameInstance(const QString& id)
 
 void BloqueWindow::showSetupIfNeeded()
 {
-#ifdef Q_OS_WIN
     auto& cfg = Sagiri::Config::get();
     if (cfg.value("setup_done", false).toBool())
         return;
-    cfg.setValue("setup_done", true);  // solo se pregunta una vez; si algo falla, no vuelve a molestar
+    cfg.setValue("setup_done", true);  // solo se muestra una vez; si algo falla, no vuelve a molestar
     SetupDialog dlg(this);
     if (dlg.exec() != QDialog::Accepted)
         return;
@@ -1444,7 +1444,7 @@ void BloqueWindow::showSetupIfNeeded()
         toast(tr("Acceso directo creado: %1.").arg(done.join(", ")));
     if (!failed.isEmpty())
         toast(tr("No se pudo crear el acceso directo: %1.").arg(failed.join(", ")));
-#endif
+    refresh();
 }
 
 void BloqueWindow::checkOthers()
@@ -1606,6 +1606,9 @@ void BloqueWindow::rebuildRail()
             break;
         auto* b = new Sagiri::RailButton();
         b->setProperty("rail", true);
+        b->setProperty("frameAccent", true);
+        b->setCheckable(true);
+        b->setChecked(m_pages && m_pages->currentIndex() == PageInstance && x.id == m_curInst);
         b->setCursor(Qt::PointingHandCursor);
         b->setToolTip(x.name);
         b->setIcon(QIcon(Sagiri::roundedPixmap(x.icon.pixmap(32, 32), 32, 32, 10)));
@@ -1728,6 +1731,7 @@ void BloqueWindow::rebuildLibrary()
         for (const auto& x : groups.value(k)) {
             auto* c = new Sagiri::LinkCard(gw);
             c->setObjectName("card");
+            c->setProperty("frameAccent", true);  // al pasar el raton el marco es del color del launcher
             c->setFixedSize(164, 204);
             auto* cv = new QVBoxLayout(c);
             cv->setContentsMargins(10, 10, 10, 10);
@@ -2346,7 +2350,8 @@ void BloqueWindow::loadCurseForge(int token)
             QString btn = tr("Instalar");
             if (type != "modpack")
                 btn = m_dInstId.isEmpty() ? tr("Anadir a una instancia") : tr("Anadir a la instancia");
-            auto* rowW = discoverRow(host, h, btn, [this, id, name, type, iconUrl, website]() {
+            const QString author = h.value("author").toString();
+            auto* rowW = discoverRow(host, h, btn, [this, id, name, type, iconUrl, website, author]() {
                 if (type == "modpack") {
                     installCurseForgeModpack(id, name, iconUrl);
                     return;
@@ -2356,7 +2361,7 @@ void BloqueWindow::loadCurseForge(int token)
                     inst = pickInstance();
                 if (inst.isEmpty())
                     return;
-                installCurseForge(id, type, inst, name, website);
+                installCurseForge(id, type, inst, name, website, author, iconUrl);
             });
             Sagiri::fadeIn(rowW, qMin(shownRows++ * 30, 360));
             m_dRows->addWidget(rowW);
@@ -2369,7 +2374,8 @@ void BloqueWindow::loadCurseForge(int token)
     });
 }
 
-void BloqueWindow::installCurseForge(const QString& modId, const QString& type, const QString& instId, const QString& name, const QString& website)
+void BloqueWindow::installCurseForge(const QString& modId, const QString& type, const QString& instId, const QString& name, const QString& website,
+                                     const QString& author, const QString& iconUrl)
 {
     auto* inst = APPLICATION->instances()->getInstanceById(instId);
     if (!inst) {
@@ -2382,6 +2388,7 @@ void BloqueWindow::installCurseForge(const QString& modId, const QString& type, 
         loader = loaderName(pp).toLower();
     }
     const QString dir = type == "mod" ? inst->modsRoot() : (type == "resourcepack" ? inst->resourcePacksDir() : inst->shaderPacksDir());
+    const QString metaDir = QDir(inst->instanceRoot()).filePath("sagiri-meta");
     QUrl url("https://api.curseforge.com/v1/mods/" + modId + "/files");
     QUrlQuery q;
     if (!mc.isEmpty())
@@ -2390,7 +2397,7 @@ void BloqueWindow::installCurseForge(const QString& modId, const QString& type, 
         q.addQueryItem("modLoaderType", QString::number(cfLoaderType(loader)));
     q.addQueryItem("pageSize", "30");
     url.setQuery(q);
-    Http::get().jsonKeyed(url, APPLICATION->getFlameAPIKey().toUtf8(), this, [this, dir, name, website](const QJsonDocument& d, int) {
+    Http::get().jsonKeyed(url, APPLICATION->getFlameAPIKey().toUtf8(), this, [this, dir, name, website, author, iconUrl, metaDir](const QJsonDocument& d, int) {
         const QJsonArray files = d.object().value("data").toArray();
         bool blocked = false;
         const QJsonObject pick = cfPickFile(files, &blocked);
@@ -2413,7 +2420,7 @@ void BloqueWindow::installCurseForge(const QString& modId, const QString& type, 
         Http::get().download(
             QUrl(pick.value("downloadUrl").toString()), this,
             [id](qint64 a, qint64 b) { Sagiri::Downloads::get().update(id, a, b, QObject::tr("Descargando...")); },
-            [this, dir, fname, sha1, id](const QByteArray& bytes) {
+            [this, dir, fname, sha1, id, name, author, iconUrl, metaDir](const QByteArray& bytes) {
                 auto& hub = Sagiri::Downloads::get();
                 if (bytes.isEmpty()) {
                     hub.finish(id, false, tr("No pude descargar el archivo."));
@@ -2430,6 +2437,17 @@ void BloqueWindow::installCurseForge(const QString& modId, const QString& type, 
                     return;
                 }
                 f.close();
+                // datos del mod (nombre, autor e icono) para mostrarlos despues en la instancia, aunque el archivo no traiga icono
+                QDir().mkpath(metaDir);
+                QFile mf(QDir(metaDir).filePath(fname + ".json"));
+                if (mf.open(QIODevice::WriteOnly)) {
+                    QJsonObject meta;
+                    meta["name"] = name;
+                    meta["author"] = author;
+                    meta["icon_url"] = iconUrl;
+                    mf.write(QJsonDocument(meta).toJson(QJsonDocument::Compact));
+                    mf.close();
+                }
                 hub.finish(id, true, tr("Guardado en la instancia"));
             });
     });

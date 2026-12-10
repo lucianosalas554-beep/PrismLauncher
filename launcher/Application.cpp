@@ -1318,6 +1318,16 @@ bool Application::createSetupWizard()
 
         m_themeManager->applyCurrentlySelectedTheme(true);
 
+        // Bloque: se omite el asistente de Prism (asistente propio de SagiriPrism)
+        const bool bloqueSkipWizard = !qEnvironmentVariableIsSet("SAGIRI_PRISM_WIZARD");
+        if (bloqueSkipWizard) {
+            if (BuildConfig.JAVA_DOWNLOADER_ENABLED) {
+                settings()->set("AutomaticJavaDownload", true);
+                settings()->set("UserAskedAboutAutomaticJavaDownload", true);
+            }
+            settings()->set("IgnoreJavaWizard", true);
+        }
+        if (!bloqueSkipWizard) {
         SetupWizard setupWizard;
         if (languageRequired) {
             setupWizard.addPage(new LanguageWizardPage(&setupWizard));
@@ -1342,6 +1352,7 @@ bool Application::createSetupWizard()
         }
         if (setupWizard.exec() != QDialog::Accepted) {
             qWarning() << "Setup wizard was not completed; continuing with the current settings";
+        }
         }
     }
 

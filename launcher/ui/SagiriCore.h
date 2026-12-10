@@ -138,6 +138,7 @@ class Http : public QObject {
     static Http& get();
     void bytes(const QUrl& url, QObject* ctx, const std::function<void(const QByteArray&)>& cb);
     void json(const QUrl& url, QObject* ctx, const std::function<void(const QJsonDocument&)>& cb);
+    void postKeyed(const QUrl& url, const QByteArray& body, const QByteArray& apiKey, QObject* ctx, const std::function<void(const QJsonDocument&, int)>& cb);
     void jsonKeyed(const QUrl& url, const QByteArray& apiKey, QObject* ctx, const std::function<void(const QJsonDocument&, int)>& cb);
     void download(const QUrl& url, QObject* ctx, const std::function<void(qint64, qint64)>& progress, const std::function<void(const QByteArray&)>& done);
     void pixmap(const QUrl& url, QObject* ctx, const std::function<void(const QPixmap&)>& cb);
@@ -151,16 +152,16 @@ class Http : public QObject {
 
 // Borde y brillo de "cristal liquido" (estilo iOS 26): luz fuerte en dos esquinas opuestas, relleno translucido y brillo arriba.
 void paintGlassRim(QPainter& p, const QRectF& r, qreal radius, qreal strength = 1.0);
+// Marco blanco con un poco de difuminado hacia adentro. 'pulse' (0 a 1) hace que la luz suba y baje.
+void paintSoftFrame(QPainter& p, const QRectF& r, qreal radius, const QColor& color, qreal strength = 1.0, qreal pulse = 0.5);
+// Tema predefinido por nombre (moderno, modrinth...)
+Theme presetOf(const QString& id);
 
 // Marco con borde de cristal: al pasar el raton (o si se marca como seleccionado) se dibuja el reborde brillante.
 class GlassFrame : public QFrame {
    public:
-    explicit GlassFrame(QWidget* parent = nullptr) : QFrame(parent) {}
-    void setGlassRim(bool on)
-    {
-        m_rim = on;
-        update();
-    }
+    explicit GlassFrame(QWidget* parent = nullptr);
+    void setGlassRim(bool on);          // marco fijo (elemento elegido): el brillo sube y baja despacio
     void setHoverRim(bool on) { m_hoverEnabled = on; }
 
    protected:
@@ -169,8 +170,11 @@ class GlassFrame : public QFrame {
     void leaveEvent(QEvent* e) override;
 
    private:
+    QVariantAnimation* m_hoverAnim = nullptr;
+    QVariantAnimation* m_pulseAnim = nullptr;
+    qreal m_hoverV = 0.0;
+    qreal m_pulse = 0.0;
     bool m_rim = false;
-    bool m_hover = false;
     bool m_hoverEnabled = true;
 };
 
@@ -197,10 +201,14 @@ class LinkCard : public GlassFrame {
 // Boton de la barra lateral: cuando esta activo lleva el reborde de cristal.
 class RailButton : public QPushButton {
    public:
-    explicit RailButton(QWidget* parent = nullptr) : QPushButton(parent) {}
+    explicit RailButton(QWidget* parent = nullptr);
 
    protected:
     void paintEvent(QPaintEvent* e) override;
+
+   private:
+    QVariantAnimation* m_pulseAnim = nullptr;
+    qreal m_pulse = 0.0;
 };
 
 // Interruptor animado. Adaptado de Uiverse.io (ver SagiriCore.cpp). Usa los colores del tema.
@@ -343,13 +351,10 @@ class SkinView : public QWidget {
 };
 
 // Etiqueta con reborde de cristal (avisos y estado).
-class GlassLabel : public QLabel {
+class GlassLabel : public QLabel {  // etiqueta sencilla (antes llevaba un borde de cristal)
    public:
     explicit GlassLabel(QWidget* parent = nullptr) : QLabel(parent) {}
     GlassLabel(const QString& text, QWidget* parent = nullptr) : QLabel(text, parent) {}
-
-   protected:
-    void paintEvent(QPaintEvent* e) override;
 };
 
 }  // namespace Sagiri

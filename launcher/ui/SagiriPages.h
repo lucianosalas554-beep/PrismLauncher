@@ -7,6 +7,8 @@
 #include <QDateTime>
 #include <QPixmap>
 #include <QHash>
+#include <QPair>
+#include <QPointer>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -64,6 +66,8 @@ class InstancePage : public QWidget {
    private:
     void reloadContent();
     void loadEmbedded();
+    void fillMissingIcons(const QList<QFrame*>& frames);
+    void lookupCurseForge(const QList<QPointer<QFrame>>& frames);
     void checkUpdates();
     void updateOne(const QString& path);
     void updateAll();
@@ -259,6 +263,13 @@ class SetupDialog : public QDialog {
     bool wantsStartMenu() const { return m_start; }
 
    private:
+    void goTo(int index);
+    QStackedWidget* m_stack = nullptr;
+    QPushButton* m_back = nullptr;
+    QPushButton* m_next = nullptr;
+    QLabel* m_step = nullptr;
+    QLabel* m_accStatus = nullptr;
+    QList<QPair<QString, QFrame*>> m_themeCards;
     bool m_desktop = true;
     bool m_start = false;
 };

@@ -85,6 +85,13 @@ void Config::setThemeId(const QString& id)
     setValue("theme", id);
 }
 
+static Theme preset(const QString& id);
+
+Theme presetOf(const QString& id)
+{
+    return preset(id);
+}
+
 static Theme preset(const QString& id)
 {
     Theme t;
@@ -671,6 +678,21 @@ void Http::json(const QUrl& url, QObject* ctx, const std::function<void(const QJ
 }
 
 // Peticion con clave de API (CurseForge). El segundo parametro del aviso es el codigo HTTP (0 si no hubo conexion).
+void Http::postKeyed(const QUrl& url, const QByteArray& body, const QByteArray& apiKey, QObject* ctx, const std::function<void(const QJsonDocument&, int)>& cb)
+{
+    QNetworkRequest r = makeRequest(url);
+    r.setRawHeader("x-api-key", apiKey);
+    r.setRawHeader("Accept", "application/json");
+    r.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    auto* reply = m_nam.post(r, body);
+    connect(reply, &QNetworkReply::finished, ctx, [reply, cb]() {
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray b = reply->readAll();
+        cb(b.isEmpty() ? QJsonDocument() : QJsonDocument::fromJson(b), status);
+    });
+    connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+}
+
 void Http::jsonKeyed(const QUrl& url, const QByteArray& apiKey, QObject* ctx, const std::function<void(const QJsonDocument&, int)>& cb)
 {
     QNetworkRequest r = makeRequest(url);
@@ -948,59 +970,114 @@ void tintTitleBar(QWidget* window, const Theme& t)
 }
 
 // ------------------------------------------------------------ cristal liquido (iOS 26)
-void paintGlassRim(QPainter& p, const QRectF& r, qreal radius, qreal s)
+void paintSoftFrame(QPainter& p, const QRectF& r, qreal radius, const QColor& color, qreal strength, qreal pulse)
 {
     p.save();
     p.setRenderHint(QPainter::Antialiasing);
-    const QRectF rr = r.adjusted(1, 1, -1, -1);
-    const auto al = [s](int a) { return qBound(0, int(a * s), 255); };
-    // relleno translucido con mas luz arriba
-    QLinearGradient fill(rr.topLeft(), rr.bottomLeft());
-    fill.setColorAt(0.0, QColor(255, 255, 255, al(34)));
-    fill.setColorAt(0.45, QColor(255, 255, 255, al(7)));
-    fill.setColorAt(1.0, QColor(255, 255, 255, al(16)));
-    p.setPen(Qt::NoPen);
-    p.setBrush(fill);
-    p.drawRoundedRect(rr, radius, radius);
-    // reborde: brilla en esquinas opuestas y casi desaparece en el medio
-    QLinearGradient rim(rr.topLeft(), rr.bottomRight());
-    rim.setColorAt(0.0, QColor(255, 255, 255, al(235)));
-    rim.setColorAt(0.28, QColor(255, 255, 255, al(70)));
-    rim.setColorAt(0.5, QColor(255, 255, 255, al(26)));
-    rim.setColorAt(0.72, QColor(255, 255, 255, al(70)));
-    rim.setColorAt(1.0, QColor(255, 255, 255, al(205)));
     p.setBrush(Qt::NoBrush);
-    p.setPen(QPen(QBrush(rim), 1.6));
+    const QRectF rr = r.adjusted(1, 1, -1, -1);
+    const qreal s = qBound<qreal>(0.0, strength, 1.0);
+    const qreal breathe = 0.78 + 0.22 * qBound<qreal>(0.0, pulse, 1.0);  // la luz sube y baja un poco
+    for (int i = 6; i >= 1; --i) {  // difuminado: lineas anchas y muy transparentes que se notan hacia adentro
+        QColor c = color;
+        c.setAlphaF(qBound(0.0, 0.085 * s * breathe * (1.0 - (i - 1) / 6.0), 1.0));
+        p.setPen(QPen(c, 1.0 + i * 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawRoundedRect(rr, radius, radius);
+    }
+    QColor line = color;
+    line.setAlphaF(qBound(0.0, 0.85 * s * breathe, 1.0));
+    p.setPen(QPen(line, 1.5));
     p.drawRoundedRect(rr, radius, radius);
-    // segundo borde interior muy suave: da grosor al cristal
-    const qreal in = 2.4;
-    p.setPen(QPen(QColor(255, 255, 255, al(24)), 1.0));
-    p.drawRoundedRect(rr.adjusted(in, in, -in, -in), qMax<qreal>(0, radius - in), qMax<qreal>(0, radius - in));
     p.restore();
+}
+
+void paintGlassRim(QPainter& p, const QRectF& r, qreal radius, qreal s)
+{
+    paintSoftFrame(p, r, radius, QColor(255, 255, 255), s, 0.5);
+}
+
+GlassFrame::GlassFrame(QWidget* parent) : QFrame(parent)
+{
+    m_hoverAnim = new QVariantAnimation(this);
+    m_hoverAnim->setDuration(180);
+    connect(m_hoverAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        m_hoverV = v.toDouble();
+        update();
+    });
+    m_pulseAnim = new QVariantAnimation(this);
+    m_pulseAnim->setDuration(2600);
+    m_pulseAnim->setStartValue(0.0);
+    m_pulseAnim->setKeyValueAt(0.5, 1.0);
+    m_pulseAnim->setEndValue(0.0);
+    m_pulseAnim->setEasingCurve(QEasingCurve::InOutSine);
+    m_pulseAnim->setLoopCount(-1);
+    connect(m_pulseAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        m_pulse = v.toDouble();
+        update();
+    });
+}
+
+void GlassFrame::setGlassRim(bool on)
+{
+    m_rim = on;
+    if (on)
+        m_pulseAnim->start();
+    else
+        m_pulseAnim->stop();
+    update();
 }
 
 void GlassFrame::paintEvent(QPaintEvent* e)
 {
     QFrame::paintEvent(e);
-    if (!m_rim && !(m_hover && m_hoverEnabled))
+    const qreal strength = qMax(m_hoverEnabled ? m_hoverV * 0.7 : 0.0, m_rim ? 1.0 : 0.0);
+    if (strength < 0.01)
         return;
     QPainter p(this);
     const QVariant rv = property("rimRadius");
-    paintGlassRim(p, QRectF(rect()), rv.isValid() ? rv.toDouble() : 16.0, m_rim ? 1.0 : 0.6);
+    // las tarjetas de instancias llevan el color del launcher; el resto, blanco
+    const QColor color = property("frameAccent").toBool() ? Config::get().theme().accent : QColor(255, 255, 255);
+    paintSoftFrame(p, QRectF(rect()), rv.isValid() ? rv.toDouble() : 16.0, color, strength, m_rim ? m_pulse : 0.5);
 }
 
 void GlassFrame::enterEvent(QEnterEvent* e)
 {
-    m_hover = true;
-    update();
+    m_hoverAnim->stop();
+    m_hoverAnim->setStartValue(m_hoverV);
+    m_hoverAnim->setEndValue(1.0);
+    m_hoverAnim->start();
     QFrame::enterEvent(e);
 }
 
 void GlassFrame::leaveEvent(QEvent* e)
 {
-    m_hover = false;
-    update();
+    m_hoverAnim->stop();
+    m_hoverAnim->setStartValue(m_hoverV);
+    m_hoverAnim->setEndValue(0.0);
+    m_hoverAnim->start();
     QFrame::leaveEvent(e);
+}
+
+RailButton::RailButton(QWidget* parent) : QPushButton(parent)
+{
+    m_pulseAnim = new QVariantAnimation(this);
+    m_pulseAnim->setDuration(2600);
+    m_pulseAnim->setStartValue(0.0);
+    m_pulseAnim->setKeyValueAt(0.5, 1.0);
+    m_pulseAnim->setEndValue(0.0);
+    m_pulseAnim->setEasingCurve(QEasingCurve::InOutSine);
+    m_pulseAnim->setLoopCount(-1);
+    connect(m_pulseAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        m_pulse = v.toDouble();
+        update();
+    });
+    connect(this, &QPushButton::toggled, this, [this](bool on) {
+        if (on)
+            m_pulseAnim->start();
+        else
+            m_pulseAnim->stop();
+        update();
+    });
 }
 
 void RailButton::paintEvent(QPaintEvent* e)
@@ -1008,15 +1085,9 @@ void RailButton::paintEvent(QPaintEvent* e)
     QPushButton::paintEvent(e);
     if (isChecked()) {
         QPainter p(this);
-        paintGlassRim(p, QRectF(rect()), 12.0, 0.9);
+        const QColor color = property("frameAccent").toBool() ? Config::get().theme().accent : QColor(255, 255, 255);
+        paintSoftFrame(p, QRectF(rect()), 12.0, color, 1.0, m_pulse);
     }
-}
-
-void GlassLabel::paintEvent(QPaintEvent* e)
-{
-    QLabel::paintEvent(e);
-    QPainter p(this);
-    paintGlassRim(p, QRectF(rect()), qMin<qreal>(14.0, height() / 2.0), 0.8);
 }
 
 // ------------------------------------------------------------ elementos animados (Uiverse.io)
@@ -1442,8 +1513,6 @@ void SettingsButton::paintEvent(QPaintEvent*)
     p.setPen(QPen(ring, 2 * s));
     p.setBrush(t.accent);
     p.drawRoundedRect(box.adjusted(-s, -s, s, s), 12 * s, 12 * s);
-    if (isChecked())
-        paintGlassRim(p, all, 12 * s, 0.9);
     // tres barras de 22.5 x 2 px con un punto que se desliza
     p.save();
     p.translate(all.center());

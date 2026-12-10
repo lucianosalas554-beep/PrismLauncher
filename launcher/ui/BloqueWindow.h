@@ -83,7 +83,8 @@ class BloqueWindow : public QMainWindow {
     void loadDiscover(bool reset);
     void installModpack(const QString& projectId, const QString& title, const QString& iconUrl = QString());
     void installCurseForgeModpack(const QString& modId, const QString& name, const QString& iconUrl);
-    void installCurseForge(const QString& modId, const QString& type, const QString& instId, const QString& name, const QString& website);
+    void installCurseForge(const QString& modId, const QString& type, const QString& instId, const QString& name, const QString& website,
+                           const QString& author = QString(), const QString& iconUrl = QString());
     void loadCurseForge(int token);
     void setSource(const QString& src);
     void fetchPackIcon(const QString& url, const QString& key, const std::function<void(const QString&)>& done);
