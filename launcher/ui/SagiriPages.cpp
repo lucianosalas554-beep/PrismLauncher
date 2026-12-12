@@ -379,7 +379,7 @@ void InstancePage::setInstance(const QString& id)
     auto* inst = APPLICATION->instances()->getInstanceById(id);
     if (!inst)
         return;
-    m_icon->setPixmap(Sagiri::roundedPixmap(APPLICATION->icons()->getIcon(inst->iconKey()).pixmap(84, 84), 84, 84, 18));
+    m_icon->setPixmap(Sagiri::roundedPixmap(APPLICATION->icons()->getIcon(inst->iconKey()).pixmap(256, 256), 84, 84, 18));
     m_name->setText(QString("<h1>%1</h1>").arg(inst->name().toHtmlEscaped()));
     QString mc;
     const QString loader = loaderOf(inst, &mc);

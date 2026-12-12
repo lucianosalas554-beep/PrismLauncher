@@ -112,6 +112,10 @@ class BloqueWindow : public QMainWindow {
     QWidget* m_othersBanner = nullptr;
     QLabel* m_othersText = nullptr;
     int m_othersPending = 0;
+    QTimer m_blurPersist;
+    QTimer m_alphaPersist;
+    int m_blurValue = 0;
+    int m_alphaValue = 78;
     QTimer m_statusTimer;
     QTimer m_resizeTimer;
     QList<QPair<int, QString>> m_hist;

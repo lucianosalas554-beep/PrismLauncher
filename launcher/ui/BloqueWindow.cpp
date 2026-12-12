@@ -6,6 +6,9 @@
 #include <QApplication>
 #include <QDialog>
 #include <QGuiApplication>
+#include <QtConcurrent>
+#include <QFutureWatcher>
+#include <QImageReader>
 #include <QInputDialog>
 #include <QMainWindow>
 #include <QButtonGroup>
@@ -274,49 +277,164 @@ const Feed kFeeds[2] = {
 };
 
 // Fondo de la ventana: color, degradado de cristal o imagen propia.
+// ------------------------------------------------------------ fondo con imagen (difuminado real y sin trabar la interfaz)
+static void boxBlurH(const QRgb* src, QRgb* dst, int w, int h, int r)
+{
+    const int div = 2 * r + 1;
+    for (int y = 0; y < h; ++y) {
+        const QRgb* s = src + size_t(y) * w;
+        QRgb* d = dst + size_t(y) * w;
+        int sr = 0, sg = 0, sb = 0;
+        for (int i = -r; i <= r; ++i) {
+            const QRgb c = s[qBound(0, i, w - 1)];
+            sr += qRed(c);
+            sg += qGreen(c);
+            sb += qBlue(c);
+        }
+        for (int x = 0; x < w; ++x) {
+            d[x] = qRgb(sr / div, sg / div, sb / div);
+            const QRgb add = s[qMin(w - 1, x + r + 1)], sub = s[qMax(0, x - r)];
+            sr += qRed(add) - qRed(sub);
+            sg += qGreen(add) - qGreen(sub);
+            sb += qBlue(add) - qBlue(sub);
+        }
+    }
+}
+
+static void boxBlurV(const QRgb* src, QRgb* dst, int w, int h, int r)
+{
+    const int div = 2 * r + 1;
+    for (int x = 0; x < w; ++x) {
+        int sr = 0, sg = 0, sb = 0;
+        for (int i = -r; i <= r; ++i) {
+            const QRgb c = src[size_t(qBound(0, i, h - 1)) * w + x];
+            sr += qRed(c);
+            sg += qGreen(c);
+            sb += qBlue(c);
+        }
+        for (int y = 0; y < h; ++y) {
+            dst[size_t(y) * w + x] = qRgb(sr / div, sg / div, sb / div);
+            const QRgb add = src[size_t(qMin(h - 1, y + r + 1)) * w + x], sub = src[size_t(qMax(0, y - r)) * w + x];
+            sr += qRed(add) - qRed(sub);
+            sg += qGreen(add) - qGreen(sub);
+            sb += qBlue(add) - qBlue(sub);
+        }
+    }
+}
+
+// Tres pasadas de desenfoque por cajas = muy parecido a un desenfoque gaussiano, pero rapido.
+static void gaussianBlur(QImage& img, double sigma)
+{
+    if (sigma < 0.5)
+        return;
+    const int r = qMax(1, int(std::lround((std::sqrt(4.0 * sigma * sigma + 1.0) - 1.0) / 2.0)));
+    QImage tmp(img.size(), QImage::Format_RGB32);
+    const int w = img.width(), h = img.height();
+    for (int k = 0; k < 3; ++k) {
+        boxBlurH(reinterpret_cast<const QRgb*>(img.constBits()), reinterpret_cast<QRgb*>(tmp.bits()), w, h, r);
+        boxBlurV(reinterpret_cast<const QRgb*>(tmp.constBits()), reinterpret_cast<QRgb*>(img.bits()), w, h, r);
+    }
+}
+
+// Prepara la imagen de fondo ya del tamano de la ventana. Con difuminado se trabaja en pequeno y se amplia suavemente.
+static QImage renderBackdrop(const QString& path, int w, int h, int blur)
+{
+    QImageReader reader(path);
+    reader.setAutoTransform(true);
+    const QSize srcSize = reader.size();
+    if (!srcSize.isValid() || w < 8 || h < 8)
+        return QImage();
+    const double lowF = blur > 0 ? qMin(1.0, 560.0 / qMax(w, h)) : 1.0;
+    const int tw = qMax(8, int(w * lowF)), th = qMax(8, int(h * lowF));
+    const QSize cover = srcSize.scaled(tw, th, Qt::KeepAspectRatioByExpanding);
+    if (cover.width() < srcSize.width())
+        reader.setScaledSize(cover);
+    QImage img = reader.read();
+    if (img.isNull())
+        return QImage();
+    if (img.size() != cover)
+        img = img.scaled(cover, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    img = img.convertToFormat(QImage::Format_RGB32);
+    img = img.copy((img.width() - tw) / 2, (img.height() - th) / 2, tw, th);
+    if (blur > 0)
+        gaussianBlur(img, blur * 0.6 * lowF);  // 100 = unos 60 px de difuminado en pantalla
+    if (img.size() != QSize(w, h))
+        img = img.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    QPainter p(&img);
+    p.fillRect(img.rect(), QColor(0, 0, 0, 120));  // oscurece un poco para que se lea el texto
+    return img;
+}
+
 class Backdrop : public QWidget {
    public:
-    explicit Backdrop(QWidget* parent) : QWidget(parent) {}
+    explicit Backdrop(QWidget* parent) : QWidget(parent)
+    {
+        m_debounce.setSingleShot(true);
+        m_debounce.setInterval(30);
+        connect(&m_debounce, &QTimer::timeout, this, [this]() { start(); });
+    }
+    void setLiveBlur(int v)  // mientras se mueve el deslizador: se ve al momento, sin guardar ni reaplicar el estilo
+    {
+        m_live = v;
+        m_debounce.start();
+    }
+    void clearLive() { m_live = -1; }
 
    protected:
     void paintEvent(QPaintEvent*) override
     {
         QPainter p(this);
         const auto& cfg = Sagiri::Config::get();
-        const Sagiri::Theme t = cfg.theme();
         const QString path = cfg.value("bg_path").toString();
-        if (!path.isEmpty() && QFileInfo::exists(path)) {
-            const int blur = qBound(0, cfg.value("bg_blur", 0).toInt(), 100);
-            const QString key = path + QString::number(width()) + "x" + QString::number(height()) + "b" + QString::number(blur);
-            if (key != m_key) {
-                m_key = key;
-                if (path != m_srcPath) {
-                    m_srcPath = path;
-                    m_src = QPixmap(path);
-                }
-                QPixmap s = m_src.scaled(size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-                s = s.copy((s.width() - width()) / 2, (s.height() - height()) / 2, width(), height());
-                QImage img = s.toImage();
-                if (blur > 0) {  // difuminado: se reduce mucho y se vuelve a ampliar suavemente (dos pasadas para que no se vean bloques)
-                    const double f = 1.0 + blur / 3.0;
-                    QImage small = img.scaled(qMax(2, int(img.width() / f)), qMax(2, int(img.height() / f)), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-                    const QImage mid = small.scaled(qMax(2, int(img.width() / qMax(1.0, f / 2.0))), qMax(2, int(img.height() / qMax(1.0, f / 2.0))), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-                    img = mid.scaled(img.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-                }
-                m_pm = QPixmap::fromImage(img);
-            }
-            p.drawPixmap(0, 0, m_pm);
-            p.fillRect(rect(), QColor(0, 0, 0, 120));
+        if (path != m_checkedPath) {  // se comprueba el archivo solo cuando cambia la ruta (no en cada repintado)
+            m_checkedPath = path;
+            m_pathExists = !path.isEmpty() && QFileInfo::exists(path);
+        }
+        if (!m_pathExists) {
+            p.fillRect(rect(), cfg.theme().bg);
+            m_want.clear();
             return;
         }
-        p.fillRect(rect(), t.bg);
+        const QString key = wantKey(path);
+        if (key != m_want) {
+            m_want = key;
+            m_debounce.start();
+        }
+        if (!m_pm.isNull())
+            p.drawPixmap(0, 0, m_pm);
+        else
+            p.fillRect(rect(), cfg.theme().bg);
     }
 
    private:
-    QString m_key;
-    QString m_srcPath;
-    QPixmap m_src;
+    int currentBlur() const { return m_live >= 0 ? m_live : qBound(0, Sagiri::Config::get().value("bg_blur", 0).toInt(), 100); }
+    QString wantKey(const QString& path) const { return path + "|" + QString::number(width()) + "x" + QString::number(height()) + "|" + QString::number(currentBlur()); }
+    void start()
+    {
+        const QString path = Sagiri::Config::get().value("bg_path").toString();
+        if (path.isEmpty() || !QFileInfo::exists(path))
+            return;
+        const int w = width(), h = height(), blur = currentBlur();
+        m_want = wantKey(path);
+        const quint64 gen = ++m_gen;
+        auto* watcher = new QFutureWatcher<QImage>(this);
+        connect(watcher, &QFutureWatcher<QImage>::finished, this, [this, watcher, gen]() {
+            const QImage img = watcher->result();
+            watcher->deleteLater();
+            if (gen != m_gen || img.isNull())
+                return;  // llego tarde: ya hay una version mas nueva
+            m_pm = QPixmap::fromImage(img);
+            update();
+        });
+        watcher->setFuture(QtConcurrent::run([path, w, h, blur]() { return renderBackdrop(path, w, h, blur); }));
+    }
+    QTimer m_debounce;
+    QString m_checkedPath;
+    bool m_pathExists = false;
+    QString m_want;
     QPixmap m_pm;
+    int m_live = -1;
+    quint64 m_gen = 0;
 };
 
 }  // namespace
@@ -475,7 +593,7 @@ void BloqueWindow::applyTheme()
     const Sagiri::Theme t = cfg.theme();
     const bool hasBg = QFileInfo::exists(cfg.value("bg_path").toString());
     const bool translucent = t.glass || hasBg;
-    const int alpha = cfg.value("glass_alpha", t.glass ? 18 : (hasBg ? 78 : 100)).toInt();
+    const int alpha = cfg.value("glass_alpha", t.glass ? 18 : (hasBg ? 86 : 100)).toInt();
     const QString family = cfg.value("font").toString().isEmpty() ? t.font : cfg.value("font").toString();
     // El estilo se aplica a toda la aplicacion: asi menus, dialogos y ventanas de Prism usan los mismos colores.
     qApp->setStyleSheet(Sagiri::buildStyleSheet(t, translucent, alpha, family, cfg.value("font_size", 10).toInt()));
@@ -954,9 +1072,20 @@ QWidget* BloqueWindow::makeSettings()
     blur->setValue(cfg.value("bg_blur", 0).toInt());
     auto* blurLbl = new QLabel(QString::number(blur->value()), ap);
     blurLbl->setMinimumWidth(30);
-    connect(blur, &QSlider::valueChanged, this, [blurLbl](int val) {
+    m_blurValue = blur->value();
+    m_blurPersist.setSingleShot(true);
+    m_blurPersist.setInterval(600);
+    connect(&m_blurPersist, &QTimer::timeout, this, [this]() {
+        Sagiri::Config::get().setValueQuiet("bg_blur", m_blurValue);  // se guarda al final, no en cada paso
+        if (auto* bd = dynamic_cast<Backdrop*>(centralWidget()))
+            bd->clearLive();
+    });
+    connect(blur, &QSlider::valueChanged, this, [this, blurLbl](int val) {
         blurLbl->setText(QString::number(val));
-        Sagiri::Config::get().setValue("bg_blur", val);
+        m_blurValue = val;
+        if (auto* bd = dynamic_cast<Backdrop*>(centralWidget()))
+            bd->setLiveBlur(val);
+        m_blurPersist.start();
     });
     auto* blurRow = new QHBoxLayout();
     blurRow->addWidget(blur, 1);
@@ -967,7 +1096,14 @@ QWidget* BloqueWindow::makeSettings()
     auto* alpha = new QSlider(Qt::Horizontal, ap);
     alpha->setRange(0, 100);
     alpha->setValue(cfg.value("glass_alpha", cfg.theme().glass ? 18 : 78).toInt());
-    connect(alpha, &QSlider::valueChanged, this, [](int val) { Sagiri::Config::get().setValue("glass_alpha", val); });
+    m_alphaValue = alpha->value();
+    m_alphaPersist.setSingleShot(true);
+    m_alphaPersist.setInterval(220);
+    connect(&m_alphaPersist, &QTimer::timeout, this, [this]() { Sagiri::Config::get().setValue("glass_alpha", m_alphaValue); });
+    connect(alpha, &QSlider::valueChanged, this, [this](int val) {
+        m_alphaValue = val;
+        m_alphaPersist.start();  // el estilo se reaplica cuando dejas de mover el deslizador
+    });
     av->addWidget(label(tr("Transparencia de paneles (con fondo o cristal)")), r, 0);
     av->addWidget(alpha, r++, 1);
     av->setColumnStretch(1, 1);
@@ -1604,15 +1740,11 @@ void BloqueWindow::rebuildRail()
     for (const auto& x : items) {
         if (n++ >= 5)
             break;
-        auto* b = new Sagiri::RailButton();
-        b->setProperty("rail", true);
-        b->setProperty("frameAccent", true);
+        auto* b = new Sagiri::IconRailButton();
         b->setCheckable(true);
         b->setChecked(m_pages && m_pages->currentIndex() == PageInstance && x.id == m_curInst);
-        b->setCursor(Qt::PointingHandCursor);
         b->setToolTip(x.name);
-        b->setIcon(QIcon(Sagiri::roundedPixmap(x.icon.pixmap(32, 32), 32, 32, 10)));
-        b->setIconSize(QSize(32, 32));
+        b->setPixmapSource(x.icon.pixmap(256, 256));
         const QString id = x.id;
         connect(b, &QPushButton::clicked, this, [this, id]() { openInstance(id); });
         m_railInst->addWidget(b, 0, Qt::AlignHCenter);
@@ -1738,7 +1870,7 @@ void BloqueWindow::rebuildLibrary()
             cv->setSpacing(4);
             auto* img = new QLabel(c);
             img->setFixedSize(144, 144);
-            img->setPixmap(Sagiri::roundedPixmap(x.icon.pixmap(144, 144), 144, 144, 18));
+            img->setPixmap(Sagiri::roundedPixmap(x.icon.pixmap(256, 256), 144, 144, 18));
             cv->addWidget(img);
             const QFontMetrics fm(c->font());
             auto* nm = new QLabel(QString("<b>%1</b>").arg(fm.elidedText(x.name, Qt::ElideRight, 140).toHtmlEscaped()), c);

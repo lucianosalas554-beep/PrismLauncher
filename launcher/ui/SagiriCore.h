@@ -56,6 +56,7 @@ class Config : public QObject {
     Theme theme() const;
     QVariant value(const QString& key, const QVariant& def = QVariant()) const;
     void setValue(const QString& key, const QVariant& v);
+    void setValueQuiet(const QString& key, const QVariant& v);  // guarda sin avisar (no vuelve a aplicar todo el estilo)
 
    signals:
     void changed();
@@ -198,7 +199,30 @@ class LinkCard : public GlassFrame {
     }
 };
 
-// Boton de la barra lateral: cuando esta activo lleva el reborde de cristal.
+// Boton de la barra lateral con el icono de una instancia: la imagen llena todo el boton con esquinas redondas.
+class IconRailButton : public QPushButton {
+   public:
+    explicit IconRailButton(QWidget* parent = nullptr);
+    void setPixmapSource(const QPixmap& pm)
+    {
+        m_pm = pm;
+        update();
+    }
+
+   protected:
+    void paintEvent(QPaintEvent* e) override;
+    void enterEvent(QEnterEvent* e) override;
+    void leaveEvent(QEvent* e) override;
+
+   private:
+    QPixmap m_pm;
+    QVariantAnimation* m_anim = nullptr;
+    QVariantAnimation* m_pulseAnim = nullptr;
+    qreal m_h = 0.0;
+    qreal m_pulse = 0.0;
+};
+
+// Boton de la barra lateral: cuando esta activo lleva un marco blanco difuminado.
 class RailButton : public QPushButton {
    public:
     explicit RailButton(QWidget* parent = nullptr);

@@ -72,6 +72,11 @@ void Config::setValue(const QString& key, const QVariant& v)
     emit changed();
 }
 
+void Config::setValueQuiet(const QString& key, const QVariant& v)
+{
+    m_s.setValue(key, v);
+}
+
 QString Config::themeId() const
 {
     const QString id = m_s.value("theme", "modern").toString();
@@ -195,7 +200,7 @@ QString buildStyleSheet(const Theme& t, bool translucent, int alphaPct, const QS
     QString panel = rgba(t.panel, a);
     QString panel2 = rgba(t.panel2, translucent ? qMin(1.0, a + 0.08) : 1.0);
     QString panel2h = rgba(t.panel2.lighter(125), translucent ? qMin(1.0, a + 0.16) : 1.0);
-    QString side = t.glass ? QString("rgba(0,0,0,0.28)") : rgba(t.bg.darker(112), translucent ? qMin(1.0, a + 0.1) : 1.0);
+    QString side = t.glass ? QString("rgba(0,0,0,0.28)") : rgba(t.bg.darker(112), 1.0);  // siempre opaca: con una imagen de fondo no debe desaparecer
     QString input = t.glass ? QString("rgba(255,255,255,0.16)") : rgba(dark ? t.panel2.darker(125) : t.panel2, translucent ? 0.8 : 1.0);
     QString line = t.glass ? QString("rgba(255,255,255,0.38)") : (dark ? QString("rgba(255,255,255,0.09)") : QString("rgba(0,0,0,0.14)"));
     QString solid = t.glass ? QString("#20264a") : t.bg.darker(110).name();
@@ -1087,6 +1092,87 @@ void RailButton::paintEvent(QPaintEvent* e)
         QPainter p(this);
         const QColor color = property("frameAccent").toBool() ? Config::get().theme().accent : QColor(255, 255, 255);
         paintSoftFrame(p, QRectF(rect()), 12.0, color, 1.0, m_pulse);
+    }
+}
+
+IconRailButton::IconRailButton(QWidget* parent) : QPushButton(parent)
+{
+    setCursor(Qt::PointingHandCursor);
+    setFixedSize(40, 40);
+    m_anim = new QVariantAnimation(this);
+    m_anim->setDuration(180);
+    connect(m_anim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        m_h = v.toDouble();
+        update();
+    });
+    m_pulseAnim = new QVariantAnimation(this);
+    m_pulseAnim->setDuration(2600);
+    m_pulseAnim->setStartValue(0.0);
+    m_pulseAnim->setKeyValueAt(0.5, 1.0);
+    m_pulseAnim->setEndValue(0.0);
+    m_pulseAnim->setEasingCurve(QEasingCurve::InOutSine);
+    m_pulseAnim->setLoopCount(-1);
+    connect(m_pulseAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        m_pulse = v.toDouble();
+        update();
+    });
+    connect(this, &QPushButton::toggled, this, [this](bool on) {
+        if (on)
+            m_pulseAnim->start();
+        else
+            m_pulseAnim->stop();
+        update();
+    });
+}
+
+void IconRailButton::enterEvent(QEnterEvent* e)
+{
+    m_anim->stop();
+    m_anim->setStartValue(m_h);
+    m_anim->setEndValue(1.0);
+    m_anim->start();
+    QPushButton::enterEvent(e);
+}
+
+void IconRailButton::leaveEvent(QEvent* e)
+{
+    m_anim->stop();
+    m_anim->setStartValue(m_h);
+    m_anim->setEndValue(0.0);
+    m_anim->start();
+    QPushButton::leaveEvent(e);
+}
+
+void IconRailButton::paintEvent(QPaintEvent*)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    const Theme t = Config::get().theme();
+    const QRectF r = QRectF(rect()).adjusted(3, 3, -3, -3);
+    const qreal radius = 10.0;
+    QPainterPath clip;
+    clip.addRoundedRect(r, radius, radius);
+    p.save();
+    p.setClipPath(clip);
+    if (!m_pm.isNull())
+        p.drawPixmap(r, m_pm, QRectF(m_pm.rect()));
+    else
+        p.fillRect(r, t.panel2);
+    if (m_h > 0.01)  // al pasar el raton se aclara un poco
+        p.fillRect(r, QColor(255, 255, 255, int(34 * m_h)));
+    p.restore();
+    p.setBrush(Qt::NoBrush);
+    if (isChecked()) {  // instancia abierta: aro del color del launcher con un halo suave que respira
+        QColor glow = t.accent;
+        glow.setAlphaF(0.16 + 0.10 * m_pulse);
+        p.setPen(QPen(glow, 5.0));
+        p.drawRoundedRect(r.adjusted(-1, -1, 1, 1), radius + 1, radius + 1);
+        p.setPen(QPen(t.accent, 2.0));
+        p.drawRoundedRect(r.adjusted(-1.5, -1.5, 1.5, 1.5), radius + 1.5, radius + 1.5);
+    } else {
+        p.setPen(QPen(QColor(255, 255, 255, 34), 1.0));
+        p.drawRoundedRect(r, radius, radius);
     }
 }
 
