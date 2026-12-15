@@ -2082,6 +2082,7 @@ QPixmap skinRender(const QImage& texIn, bool slim, int outW, int outH, const Ski
         const double hx = b.w / 2 + b.grow, hyy = b.h / 2 + b.grow, hz = b.d / 2 + b.grow;
         const int w = int(b.w), h = int(b.h), d = int(b.d), u = b.u, v = b.v;
         const QRect rFront(u + d, v + d, w, h), rBack(u + 2 * d + w, v + d, w, h), rRight(u, v + d, d, h), rLeft(u + d + w, v + d, d, h), rTop(u + d, v, w, d);
+        const QRect rBottom(u + d + w, v, w, d);
         struct Def {
             V3 tl, tr, bl, n;
             QRect src;
@@ -2092,6 +2093,7 @@ QPixmap skinRender(const QImage& texIn, bool slim, int outW, int outH, const Ski
             { { -hx, hyy, -hz }, { -hx, hyy, hz }, { -hx, -hyy, -hz }, { -1, 0, 0 }, b.cape ? rLeft : rRight },
             { { hx, hyy, hz }, { hx, hyy, -hz }, { hx, -hyy, hz }, { 1, 0, 0 }, b.cape ? rRight : rLeft },
             { { -hx, hyy, -hz }, { hx, hyy, -hz }, { -hx, hyy, hz }, { 0, 1, 0 }, rTop },
+            { { -hx, -hyy, hz }, { hx, -hyy, hz }, { -hx, -hyy, -hz }, { 0, -1, 0 }, rBottom },
         };
         for (const Def& f : defs) {
             const V3 n = rot(partRot(f.n, b.rx, b.ry, b.rz));
