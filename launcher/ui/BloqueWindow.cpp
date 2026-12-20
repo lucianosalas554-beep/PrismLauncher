@@ -6,6 +6,11 @@
 #include <QApplication>
 #include <QDialog>
 #include <QGuiApplication>
+#include "SagiriGameIcons.h"
+#include "archive/ArchiveReader.h"
+#include <QMimeData>
+#include <QDropEvent>
+#include <QDragEnterEvent>
 #include <QtConcurrent>
 #include <QFutureWatcher>
 #include <QImageReader>
@@ -572,8 +577,32 @@ void BloqueWindow::closeEvent(QCloseEvent* e)
         m_classic->close();  // al cerrar la ventana clasica, Prism termina con normalidad
 }
 
+namespace {
+bool looksInstallable(const QString& f);
+}  // namespace
+
 bool BloqueWindow::eventFilter(QObject* obj, QEvent* e)
 {
+    // Arrastrar archivos: se atiende aqui para que funcione sobre cualquier parte de la ventana,
+    // aunque el widget que esta debajo no acepte que le suelten cosas.
+    if (e->type() == QEvent::DragEnter || e->type() == QEvent::DragMove || e->type() == QEvent::Drop) {
+        auto* target = qobject_cast<QWidget*>(obj);
+        if (target && target->window() == this) {
+            auto* de = static_cast<QDropEvent*>(e);
+            bool ok = false;
+            if (de->mimeData() && de->mimeData()->hasUrls()) {
+                for (const QUrl& u : de->mimeData()->urls())
+                    ok = ok || (u.isLocalFile() && looksInstallable(u.toLocalFile()));
+            }
+            if (ok) {
+                if (e->type() == QEvent::Drop)
+                    dropEvent(de);
+                else
+                    de->acceptProposedAction();
+                return true;
+            }
+        }
+    }
     if (e->type() == QEvent::Show && obj->isWidgetType()) {
         auto* w = static_cast<QWidget*>(obj);
         if (w->isWindow() && (qobject_cast<QMainWindow*>(w) || qobject_cast<QDialog*>(w)))
@@ -1014,7 +1043,7 @@ QWidget* BloqueWindow::makeSettings()
     const struct {
         const char* id;
         const char* name;
-    } themes[] = { { "modern", "Moderno" }, { "modrinth", "Modrinth" }, { "custom", "Personalizado" } };
+    } themes[] = { { "modern", "Moderno" }, { "black", "Negro total" }, { "modrinth", "Modrinth" }, { "custom", "Personalizado" } };
     for (const auto& t : themes)
         themeBox->addItem(tr(t.name), QString::fromLatin1(t.id));
     themeBox->setCurrentIndex(qMax(0, themeBox->findData(cfg.themeId())));
@@ -1218,6 +1247,34 @@ QWidget* BloqueWindow::makeSettings()
     auto* abl = new QVBoxLayout(ab);
     abl->setAlignment(Qt::AlignTop);
     abl->addWidget(new QLabel(tr("<h3>SagiriPrism</h3><p>Hecho sobre Prism Launcher (GPL-3.0). Uso personal.</p>")));
+    auto* verLabel = new QLabel(tr("<b>Version de SagiriPrism:</b> Actualizacion 5<br><span style='color:#9aa7c7'>Compilado el %1 a las %2</span>")
+                                    .arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)),
+                                ab);
+    verLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    abl->addWidget(verLabel);
+    auto* dcOn = new Sagiri::SwitchBox(tr("Mostrar SagiriPrism en Discord (Rich Presence)"), ab);
+    dcOn->setChecked(Sagiri::Config::get().value("discord_on", true).toBool());
+    auto* dcId = new QLineEdit(Sagiri::Config::get().value("discord_app_id", "1582271266767900694").toString(), ab);
+    dcId->setPlaceholderText(tr("ID de aplicacion de Discord"));
+    auto* dcInfo = new QLabel(tr("Crea una aplicacion gratis en discord.com/developers, ponle el nombre SagiriPrism (asi aparece en tu perfil) y pega aqui su Application ID. "
+                                 "Para el icono, sube una imagen llamada logo en Rich Presence > Art Assets. Discord tiene que estar abierto."),
+                              ab);
+    dcInfo->setWordWrap(true);
+    dcInfo->setStyleSheet("color:#9aa7c7;");
+    connect(dcOn, &QCheckBox::toggled, this, [this](bool on) {
+        Sagiri::Config::get().setValueQuiet("discord_on", on);
+        if (m_discord)
+            m_discord->setEnabled(on);
+    });
+    connect(dcId, &QLineEdit::editingFinished, this, [this, dcId]() {
+        const QString id = dcId->text().trimmed();
+        Sagiri::Config::get().setValueQuiet("discord_app_id", id);
+        if (m_discord)
+            m_discord->setApplicationId(id.isEmpty() ? QString("1582271266767900694") : id);
+    });
+    abl->addWidget(dcOn);
+    abl->addWidget(dcId);
+    abl->addWidget(dcInfo);
     abl->addWidget(action(ab, tr("Crear acceso directo en el escritorio"), false, [this]() {
         toast(Sagiri::createDesktopShortcut() ? tr("Acceso directo creado en el escritorio.") : tr("No se pudo crear el acceso directo."));
     }, "plus"));
@@ -1242,6 +1299,13 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
 {
     setAttribute(Qt::WA_DeleteOnClose);
     setObjectName("bloque");
+    setAcceptDrops(true);  // se pueden soltar archivos .jar, .zip y .mrpack
+    m_discord = new Sagiri::DiscordPresence(this);
+    {
+        const QString savedId = Sagiri::Config::get().value("discord_app_id").toString();
+        m_discord->setApplicationId(savedId.isEmpty() ? QString("1582271266767900694") : savedId);
+    }
+    m_discord->setEnabled(Sagiri::Config::get().value("discord_on", true).toBool());
     QGuiApplication::setApplicationDisplayName("SagiriPrism");
     setWindowTitle("SagiriPrism");
     setWindowIcon(Sagiri::appIcon());
@@ -1267,6 +1331,7 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     logoIcon->setPixmap(Sagiri::appIcon().pixmap(26, 26));
     m_logo = new QLabel("SagiriPrism", top);
     m_logo->setStyleSheet("font-size:18px;font-weight:800;padding:0;");
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 5 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
     th->addWidget(logoIcon);
     th->addWidget(m_logo);
     th->addSpacing(8);
@@ -1387,12 +1452,28 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     m_shots = new SagiriShotsPage();
     m_pages->addWidget(m_shots);  // 9
     connect(m_shots, &SagiriShotsPage::toast, this, [this](const QString& t) { toast(t); });
+    m_bedrock = new BedrockPage();
+    m_pages->addWidget(m_bedrock);  // 10
+    connect(m_bedrock, &BedrockPage::toast, this, [this](const QString& t) { toast(t); });
+    m_bedrock->setLaunchHandler([this]() {
+        for (const QVariantMap& m : m_games) {
+            if (m.value("id").toString() != "bedrock")
+                continue;
+            Sagiri::MinecraftGame g;
+            g.id = "bedrock";
+            g.name = m.value("name").toString();
+            g.launch = m.value("launch").toString();
+            Sagiri::launchMinecraftGame(g);
+            toast(tr("Abriendo Minecraft Bedrock..."));
+        }
+    });
     connect(m_others, &OtherLaunchersPage::toast, this, [this](const QString& t) { toast(t); });
     connect(m_others, &OtherLaunchersPage::changed, this, [this]() {
         refresh();
         QTimer::singleShot(600, this, [this]() { checkOthers(); });
     });
     QTimer::singleShot(1500, this, [this]() { checkOthers(); });  // busca instancias de otros launchers al iniciar
+    QTimer::singleShot(1200, this, [this]() { detectGames(); });  // Minecraft Bedrock y Dungeons
     QTimer::singleShot(2600, this, [this]() { applyModpackIcons(); });  // icono de los modpacks de Modrinth ya instalados
     QTimer::singleShot(700, this, [this]() { showSetupIfNeeded(); });  // bienvenida con accesos directos (solo la primera vez)
     if (!Sagiri::Config::get().value("dl_tuned", false).toBool()) {  // descargas mas rapidas: 16 archivos a la vez en lugar de 6
@@ -1428,6 +1509,9 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     connect(&Sagiri::Downloads::get(), &Sagiri::Downloads::changed, this, [this]() { updateDownloadsButton(); });
     connect(&Sagiri::Downloads::get(), &Sagiri::Downloads::finishedItem, this, [this](const QString& title, bool ok, const QString& msg) {
         toast(ok ? tr("%1: listo").arg(title) : tr("No se pudo: %1 (%2)").arg(title, msg));
+        m_installed.clear();  // lo instalado cambio: se vuelve a revisar
+        if (m_pages->currentIndex() == PageDiscover && !m_dInstId.isEmpty())
+            QTimer::singleShot(700, this, [this]() { loadInstalled(m_dInstId, [this]() { applyInstalledMarks(); }); });
         refresh();
     });
 
@@ -1497,6 +1581,8 @@ void BloqueWindow::go(int page, bool record)
         m_others->rescan();
     if (page == PageShots)
         m_shots->reload();
+    if (page == PageBedrock)
+        m_bedrock->reload();
     rebuildRail();  // marca la instancia abierta
 }
 
@@ -1533,9 +1619,9 @@ void BloqueWindow::updateNavButtons()
 
 void BloqueWindow::updateCrumb()
 {
-    static const char* names[10] = { "Inicio", "Descubrir contenido", "Selector de skin", "Noticias", "Cuenta", "Configuracion", "", "Descargas", "Otros launchers", "Capturas" };
-    static const char* icons[10] = { "play", "store", "shirt", "news", "user", "gear", "box", "download", "box", "camera" };
-    const int p = qBound(0, m_pages->currentIndex(), 9);
+    static const char* names[11] = { "Inicio", "Descubrir contenido", "Selector de skin", "Noticias", "Cuenta", "Configuracion", "", "Descargas", "Otros launchers", "Capturas", "Minecraft Bedrock" };
+    static const char* icons[11] = { "play", "store", "shirt", "news", "user", "gear", "box", "download", "box", "camera", "box" };
+    const int p = qBound(0, m_pages->currentIndex(), 10);
     QString text = tr(names[p]);
     if (p == PageInstance) {
         if (auto* inst = APPLICATION->instances()->getInstanceById(m_curInst))
@@ -1624,6 +1710,9 @@ void BloqueWindow::updateStatus()
         }
     }
     m_status->setText(running.isEmpty() ? tr("No hay instancias en ejecucion") : tr("Jugando: %1").arg(running));
+    if (m_discord)
+        m_discord->setActivity(running.isEmpty() ? tr("Usando SagiriPrism") : tr("Jugando: %1").arg(running),
+                               running.isEmpty() ? m_crumbText->text() : QString("Minecraft"), !running.isEmpty());
     m_status->setStyleSheet(running.isEmpty() ? "background:rgba(255,255,255,0.07);border-radius:14px;padding:6px 14px;"
                                               : "background:rgba(27,217,106,0.22);border:1px solid rgba(27,217,106,0.7);border-radius:14px;padding:6px 14px;");
 }
@@ -1834,6 +1923,7 @@ void BloqueWindow::rebuildLibrary()
         auto* empty = new QLabel(filter.isEmpty() ? tr("Todavia no tienes instancias. Crea una con el boton verde o instala un modpack desde Descubrir.") : tr("Ninguna instancia coincide con la busqueda."));
         empty->setStyleSheet("color:#9aa7c7;");
         m_libLayout->addWidget(empty);
+        addGameCards();
         m_libLayout->addStretch(1);
         return;
     }
@@ -1864,6 +1954,7 @@ void BloqueWindow::rebuildLibrary()
             auto* c = new Sagiri::LinkCard(gw);
             c->setObjectName("card");
             c->setProperty("frameAccent", true);  // al pasar el raton el marco es del color del launcher
+            c->setProperty("instId", x.id);  // para saber en que instancia se suelta un archivo
             c->setFixedSize(164, 204);
             auto* cv = new QVBoxLayout(c);
             cv->setContentsMargins(10, 10, 10, 10);
@@ -1911,6 +2002,7 @@ void BloqueWindow::rebuildLibrary()
         }
         m_libLayout->addWidget(gw);
     }
+    addGameCards();
     m_libLayout->addStretch(1);
 }
 
@@ -2107,6 +2199,8 @@ void BloqueWindow::loadDiscover(bool reset)
     if (reset)
         m_dPage = 0;
     const int token = ++m_dToken;
+    if (!m_dInstId.isEmpty() && !m_installed.contains(m_dInstId))  // para marcar lo que ya esta instalado en la instancia elegida
+        loadInstalled(m_dInstId, [this]() { applyInstalledMarks(); });
     if (m_dSource == "curseforge") {
         loadCurseForge(token);
         return;
@@ -2169,8 +2263,9 @@ void BloqueWindow::loadDiscover(bool reset)
                     inst = pickInstance();
                 if (inst.isEmpty())
                     return;
-                installProject(id, type, inst, name);
+                checkThenInstall(inst, "mr:" + id, [this, id, type, inst, name]() { installProject(id, type, inst, name); });
             });
+            markInstalledRow(rowW, (m_dSource == "curseforge" ? QString("cf:") : QString("mr:")) + id, type, id);
             Sagiri::fadeIn(rowW, qMin(shownRows++ * 30, 360));
             m_dRows->addWidget(rowW);
         }
@@ -2493,8 +2588,9 @@ void BloqueWindow::loadCurseForge(int token)
                     inst = pickInstance();
                 if (inst.isEmpty())
                     return;
-                installCurseForge(id, type, inst, name, website, author, iconUrl);
+                checkThenInstall(inst, "cf:" + id, [this, id, type, inst, name, website, author, iconUrl]() { installCurseForge(id, type, inst, name, website, author, iconUrl); });
             });
+            markInstalledRow(rowW, (m_dSource == "curseforge" ? QString("cf:") : QString("mr:")) + id, type, id);
             Sagiri::fadeIn(rowW, qMin(shownRows++ * 30, 360));
             m_dRows->addWidget(rowW);
         }
@@ -2623,4 +2719,394 @@ void BloqueWindow::installCurseForgeModpack(const QString& modId, const QString&
                 importModpack(path, name, id, *iconKey);
             });
     });
+}
+
+// ------------------------------------------------------------------ arrastrar archivos a una instancia
+namespace {
+bool looksInstallable(const QString& f)
+{
+    const QString l = f.toLower();
+    return l.endsWith(".jar") || l.endsWith(".zip") || l.endsWith(".mrpack");
+}
+}  // namespace
+
+void BloqueWindow::dragEnterEvent(QDragEnterEvent* e)
+{
+    if (e->mimeData()->hasUrls()) {
+        for (const QUrl& u : e->mimeData()->urls()) {
+            if (u.isLocalFile() && looksInstallable(u.toLocalFile())) {
+                e->acceptProposedAction();
+                return;
+            }
+        }
+    }
+    QMainWindow::dragEnterEvent(e);
+}
+
+void BloqueWindow::dropEvent(QDropEvent* e)
+{
+    QStringList files;
+    for (const QUrl& u : e->mimeData()->urls()) {
+        if (u.isLocalFile() && looksInstallable(u.toLocalFile()))
+            files << u.toLocalFile();
+    }
+    if (files.isEmpty()) {
+        QMainWindow::dropEvent(e);
+        return;
+    }
+    e->acceptProposedAction();
+    // instancia de destino: la que esta abierta, la tarjeta sobre la que se suelta o la que elijas
+    QString inst;
+    if (m_pages->currentIndex() == PageInstance) {
+        inst = m_curInst;
+    } else {
+        for (QWidget* w = childAt(e->position().toPoint()); w && inst.isEmpty(); w = w->parentWidget())
+            inst = w->property("instId").toString();
+    }
+    bool needsInstance = false;
+    for (const QString& f : files) {
+        if (!f.toLower().endsWith(".mrpack"))
+            needsInstance = true;
+    }
+    if (inst.isEmpty() && needsInstance)
+        inst = pickInstance();
+    if (inst.isEmpty() && needsInstance)
+        return;
+    for (const QString& f : files)
+        installLocalFile(f, inst);
+}
+
+// Identifica que es el archivo (mod, shader, texturas o modpack) y lo copia a su carpeta.
+bool BloqueWindow::installLocalFile(const QString& path, const QString& instId)
+{
+    const QFileInfo fi(path);
+    const QString lower = fi.fileName().toLower();
+    if (lower.endsWith(".mrpack")) {
+        importModpack(path, fi.completeBaseName());
+        go(PageDownloads);
+        return true;
+    }
+    QString kind;
+    if (lower.endsWith(".jar")) {
+        kind = "mod";
+    } else {
+        MMCZip::ArchiveReader zip(path);
+        zip.collectFiles(false);
+        const QStringList entries = zip.getFiles();
+        bool shaders = false, mcmeta = false, assets = false, data = false, modpack = false, overrides = false;
+        for (const QString& n : entries) {
+            const QString l = n.toLower();
+            if (l.startsWith("shaders/"))
+                shaders = true;
+            else if (l == "pack.mcmeta")
+                mcmeta = true;
+            else if (l.startsWith("assets/"))
+                assets = true;
+            else if (l.startsWith("data/"))
+                data = true;
+            else if (l == "modrinth.index.json")
+                modpack = true;
+            else if (l == "manifest.json")
+                modpack = true;
+            else if (l.startsWith("overrides/"))
+                overrides = true;
+        }
+        if (modpack && (overrides || entries.contains("modrinth.index.json")))
+            kind = "modpack";
+        else if (shaders)
+            kind = "shader";
+        else if (mcmeta && assets)
+            kind = "resourcepack";
+        else if (mcmeta && data)
+            kind = "datapack";
+    }
+    if (kind == "modpack") {
+        importModpack(path, fi.completeBaseName());
+        go(PageDownloads);
+        return true;
+    }
+    if (kind == "datapack") {
+        toast(tr("\"%1\" es un data pack: se instala dentro de un mundo (carpeta datapacks del mundo).").arg(fi.fileName()));
+        return false;
+    }
+    if (kind.isEmpty()) {
+        toast(tr("No pude saber que es \"%1\" (mod, shader o texturas).").arg(fi.fileName()));
+        return false;
+    }
+    auto* inst = APPLICATION->instances()->getInstanceById(instId);
+    if (!inst) {
+        toast(tr("No hay una instancia elegida."));
+        return false;
+    }
+    const QString dir = kind == "mod" ? inst->modsRoot() : (kind == "resourcepack" ? inst->resourcePacksDir() : inst->shaderPacksDir());
+    QDir().mkpath(dir);
+    QString target = QDir(dir).filePath(fi.fileName());
+    int n = 1;
+    while (QFileInfo::exists(target))
+        target = QDir(dir).filePath(fi.completeBaseName() + " (" + QString::number(n++) + ")." + fi.suffix());
+    if (!QFile::copy(path, target)) {
+        toast(tr("No pude copiar \"%1\" a la instancia.").arg(fi.fileName()));
+        return false;
+    }
+    const QString label = kind == "mod" ? tr("mod") : (kind == "shader" ? tr("shader") : tr("texturas"));
+    toast(tr("\"%1\" instalado como %2 en \"%3\".").arg(fi.fileName(), label, inst->name()));
+    if (m_curInst == instId)
+        m_instPage->setInstance(instId);  // actualiza la lista de contenido
+    refresh();
+    return true;
+}
+
+// ------------------------------------------------------------------ Bedrock y Dungeons en la biblioteca
+void BloqueWindow::detectGames()
+{
+    auto* watcher = new QFutureWatcher<QList<Sagiri::MinecraftGame>>(this);
+    connect(watcher, &QFutureWatcher<QList<Sagiri::MinecraftGame>>::finished, this, [this, watcher]() {
+        m_games.clear();
+        const QList<Sagiri::MinecraftGame> found = watcher->result();
+        for (const auto& g : found) {
+            QVariantMap m;
+            m["id"] = g.id;
+            m["name"] = g.name;
+            m["launch"] = g.launch;
+            m_games.append(m);
+        }
+        watcher->deleteLater();
+        rebuildLibrary();
+    });
+    watcher->setFuture(QtConcurrent::run([]() { return Sagiri::detectMinecraftGames(); }));
+}
+
+void BloqueWindow::addGameCards()
+{
+    if (m_games.isEmpty() || !m_libLayout)
+        return;
+    m_libLayout->addWidget(new QLabel(tr("<h3>Otros juegos de Minecraft</h3>")));
+    auto* gw = new QWidget();
+    auto* g = new QGridLayout(gw);
+    g->setContentsMargins(0, 0, 0, 0);
+    g->setSpacing(12);
+    g->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    int n = 0;
+    for (const QVariantMap& m : m_games) {
+        const QString id = m.value("id").toString(), name = m.value("name").toString(), launch = m.value("launch").toString();
+        auto* c = new Sagiri::LinkCard(gw);
+        c->setObjectName("card");
+        c->setProperty("frameAccent", true);
+        c->setFixedSize(164, 204);
+        auto* cv = new QVBoxLayout(c);
+        cv->setContentsMargins(10, 10, 10, 10);
+        cv->setSpacing(4);
+        auto* img = new QLabel(c);
+        img->setFixedSize(144, 144);
+        img->setPixmap(Sagiri::roundedPixmap(Sagiri::gameIcon(id == "bedrock" ? 0 : 1), 144, 144, 18));
+        cv->addWidget(img);
+        const QFontMetrics fm(c->font());
+        cv->addWidget(new QLabel(QString("<b>%1</b>").arg(fm.elidedText(name, Qt::ElideRight, 140).toHtmlEscaped()), c));
+        auto* sub = new QLabel(id == "bedrock" ? tr("Texturas y complementos") : tr("Toca para jugar"), c);
+        sub->setStyleSheet("color:#9aa7c7;");
+        cv->addWidget(sub);
+        connect(c, &Sagiri::LinkCard::clicked, this, [this, id, name, launch]() {
+            if (id == "bedrock") {
+                go(PageBedrock);
+                return;
+            }
+            Sagiri::MinecraftGame gm;
+            gm.id = id;
+            gm.name = name;
+            gm.launch = launch;
+            Sagiri::launchMinecraftGame(gm);
+            toast(tr("Abriendo %1...").arg(name));
+        });
+        Sagiri::fadeIn(c, qMin(n * 35, 300));
+        g->addWidget(c, 0, n++);
+    }
+    m_libLayout->addWidget(gw);
+}
+
+// ------------------------------------------------------------------ marcas de "Instalado"
+namespace {
+quint32 flameFingerprintLocal(const QByteArray& data)
+{
+    QByteArray b;
+    b.reserve(data.size());
+    for (char ch : data) {
+        const uchar u = uchar(ch);
+        if (u != 9 && u != 10 && u != 13 && u != 32)
+            b.append(ch);
+    }
+    const quint32 m = 0x5bd1e995;
+    quint32 len = quint32(b.size());
+    quint32 h = 1u ^ len;
+    const uchar* p = reinterpret_cast<const uchar*>(b.constData());
+    while (len >= 4) {
+        quint32 k = quint32(p[0]) | (quint32(p[1]) << 8) | (quint32(p[2]) << 16) | (quint32(p[3]) << 24);
+        k *= m;
+        k ^= k >> 24;
+        k *= m;
+        h *= m;
+        h ^= k;
+        p += 4;
+        len -= 4;
+    }
+    switch (len) {
+        case 3:
+            h ^= quint32(p[2]) << 16;
+            [[fallthrough]];
+        case 2:
+            h ^= quint32(p[1]) << 8;
+            [[fallthrough]];
+        case 1:
+            h ^= quint32(p[0]);
+            h *= m;
+    }
+    h ^= h >> 13;
+    h *= m;
+    h ^= h >> 15;
+    return h;
+}
+
+struct FileHash {
+    QString sha1;
+    quint32 fp = 0;
+};
+}  // namespace
+
+// Averigua que hay ya instalado en una instancia (mods, texturas y shaders) preguntando a Modrinth y CurseForge por las firmas de los archivos.
+void BloqueWindow::loadInstalled(const QString& instId, const std::function<void()>& done)
+{
+    auto* inst = APPLICATION->instances()->getInstanceById(instId);
+    if (!inst) {
+        m_installed[instId] = QSet<QString>();
+        done();
+        return;
+    }
+    QStringList files;
+    for (const QString& dir : { inst->modsRoot(), inst->resourcePacksDir(), inst->shaderPacksDir() }) {
+        const QFileInfoList list = QDir(dir).entryInfoList(QDir::Files);
+        for (const QFileInfo& fi : list)
+            files << fi.absoluteFilePath();
+    }
+    const QString cfKey = APPLICATION->getFlameAPIKey();
+    auto* watcher = new QFutureWatcher<QList<FileHash>>(this);
+    connect(watcher, &QFutureWatcher<QList<FileHash>>::finished, this, [this, watcher, instId, cfKey, done]() {
+        const QList<FileHash> hashes = watcher->result();
+        watcher->deleteLater();
+        auto set = std::make_shared<QSet<QString>>();
+        if (hashes.isEmpty()) {
+            m_installed[instId] = *set;
+            done();
+            return;
+        }
+        QJsonArray hs;
+        for (const FileHash& h : hashes)
+            hs.append(h.sha1);
+        QJsonObject body;
+        body["hashes"] = hs;
+        body["algorithm"] = "sha1";
+        Http::get().post(QUrl("https://api.modrinth.com/v2/version_files"), QJsonDocument(body).toJson(QJsonDocument::Compact), this,
+                         [this, instId, set, hashes, cfKey, done](const QJsonDocument& d) {
+                             const QJsonObject map = d.object();
+                             for (auto it = map.begin(); it != map.end(); ++it)
+                                 set->insert("mr:" + it.value().toObject().value("project_id").toString());
+                             auto finish = [this, instId, set, done]() {
+                                 m_installed[instId] = *set;
+                                 done();
+                             };
+                             if (cfKey.isEmpty()) {
+                                 finish();
+                                 return;
+                             }
+                             QJsonArray fps;
+                             for (const FileHash& h : hashes)
+                                 fps.append(double(h.fp));
+                             QJsonObject b2;
+                             b2["fingerprints"] = fps;
+                             Http::get().postKeyed(QUrl("https://api.curseforge.com/v1/fingerprints/432"), QJsonDocument(b2).toJson(QJsonDocument::Compact), cfKey.toUtf8(), this,
+                                                   [set, finish](const QJsonDocument& d2, int) {
+                                                       for (const auto& mv : d2.object().value("data").toObject().value("exactMatches").toArray()) {
+                                                           const QJsonObject m = mv.toObject();
+                                                           const int cid = m.value("id").toInt() ? m.value("id").toInt() : m.value("file").toObject().value("modId").toInt();
+                                                           set->insert("cf:" + QString::number(cid));
+                                                       }
+                                                       finish();
+                                                   });
+                         });
+    });
+    watcher->setFuture(QtConcurrent::run([files]() {
+        QList<FileHash> out;
+        for (const QString& p : files) {
+            QFile f(p);
+            if (!f.open(QIODevice::ReadOnly))
+                continue;
+            const QByteArray data = f.readAll();
+            FileHash h;
+            h.sha1 = QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha1).toHex());
+            h.fp = flameFingerprintLocal(data);
+            out << h;
+        }
+        return out;
+    }));
+}
+
+void BloqueWindow::applyInstalledMarks()
+{
+    if (!m_dRows || m_dInstId.isEmpty())
+        return;
+    const QSet<QString> set = m_installed.value(m_dInstId);
+    QWidget* host = m_dRows->parentWidget();
+    const QList<QFrame*> rows = host->findChildren<QFrame*>(QString(), Qt::FindDirectChildrenOnly);
+    for (QFrame* f : rows) {
+        const QString key = f->property("pkey").toString();
+        if (key.isEmpty() || f->property("ptype").toString() == "modpack")
+            continue;
+        auto* btn = f->findChild<QPushButton*>();
+        if (!btn)
+            continue;
+        if (set.contains(key)) {
+            btn->setText(tr("Instalado"));
+            btn->setIcon(Sagiri::icon("check", Qt::white, 18));
+            btn->setEnabled(false);
+        }
+    }
+}
+
+void BloqueWindow::markInstalledRow(QFrame* row, const QString& key, const QString& type, const QString& id)
+{
+    row->setProperty("pkey", key);
+    row->setProperty("ptype", type);
+    if (type == "modpack") {  // ya hay una instancia de este modpack: se avisa, pero se puede instalar otra copia
+        auto* list = APPLICATION->instances();
+        for (int i = 0; i < list->count(); ++i) {
+            auto* in = list->at(i);
+            if (in->isManagedPack() && in->getManagedPackID() == id) {
+                if (auto* btn = row->findChild<QPushButton*>()) {
+                    btn->setText(tr("Instalar otra copia"));
+                    btn->setToolTip(tr("Ya tienes este modpack en \"%1\".").arg(in->name()));
+                }
+                break;
+            }
+        }
+        return;
+    }
+    applyInstalledMarks();
+}
+
+// Si ya esta instalado en la instancia no se vuelve a descargar.
+void BloqueWindow::checkThenInstall(const QString& instId, const QString& key, const std::function<void()>& install)
+{
+    auto proceed = [this, instId, key, install]() {
+        if (m_installed.value(instId).contains(key)) {
+            auto* inst = APPLICATION->instances()->getInstanceById(instId);
+            toast(tr("Ya esta instalado en \"%1\".").arg(inst ? inst->name() : QString()));
+            applyInstalledMarks();
+            return;
+        }
+        install();
+    };
+    if (m_installed.contains(instId)) {
+        proceed();
+        return;
+    }
+    toast(tr("Revisando lo que ya tienes instalado..."));
+    loadInstalled(instId, proceed);
 }

@@ -33,6 +33,14 @@
 #include <QResizeEvent>
 #include <QDialog>
 #include <QInputDialog>
+#include "SagiriGameIcons.h"
+#include <vector>
+#include <cmath>
+#include <QScreen>
+#include <QWheelEvent>
+#include <QSlider>
+#include <QMouseEvent>
+#include <QColorDialog>
 #include <QTimer>
 #include <QPointer>
 #include <QJsonValue>
@@ -858,6 +866,16 @@ void InstancePage::updateAll()
 // Mods sin icono dentro del archivo: primero se usan los datos guardados al instalar (CurseForge) y luego se busca por huella.
 void InstancePage::fillMissingIcons(const QList<QFrame*>& frames)
 {
+    for (QFrame* f : frames) {  // icono propio de cada tipo mientras no haya uno mejor (shaders: sol, texturas: imagen)
+        if (f->property("fromModrinth").toBool())
+            continue;
+        const QString fp = f->property("path").toString();
+        const char* ico = fp.contains("shaderpacks", Qt::CaseInsensitive) ? "sun" : (fp.contains("resourcepacks", Qt::CaseInsensitive) ? "image" : nullptr);
+        if (!ico)
+            continue;
+        if (auto* icl = f->findChild<QLabel*>("rowIcon"))
+            icl->setPixmap(Sagiri::icon(ico, QColor(255, 255, 255, 190), 30).pixmap(30, 30));
+    }
     auto* inst = APPLICATION->instances()->getInstanceById(m_id);
     if (!inst)
         return;
@@ -1553,6 +1571,721 @@ void SkinsPage::dropEvent(QDropEvent* e)
     }
 }
 
+namespace {
+
+struct StudioBox {
+    int u, v, w, h, d;
+    const char* name;
+};
+
+// Lienzo de la textura 64x64: pinta con varias herramientas, zoom, cuadricula y plantilla de zonas.
+class TextureCanvas : public QWidget {
+   public:
+    enum Tool { Pencil, Eraser, Fill, Picker, Line, Rect, Ellipse };
+
+    explicit TextureCanvas(const QImage& img, QWidget* parent = nullptr) : QWidget(parent), m_touched(64 * 64, 0)
+    {
+        QImage base(64, 64, QImage::Format_ARGB32);
+        base.fill(Qt::transparent);
+        {
+            QPainter bp(&base);
+            bp.drawImage(0, 0, img);
+        }
+        m_img = base;
+        m_undo.append(m_img);
+        setMouseTracking(true);
+        setMinimumSize(300, 300);
+        setFocusPolicy(Qt::StrongFocus);
+        m_checker = QPixmap(16, 16);
+        m_checker.fill(QColor(70, 74, 86));
+        {
+            QPainter cp(&m_checker);
+            cp.fillRect(0, 0, 8, 8, QColor(52, 56, 68));
+            cp.fillRect(8, 8, 8, 8, QColor(52, 56, 68));
+        }
+    }
+    QImage image() const { return m_img; }
+    void setTool(Tool t) { m_tool = t; }
+    void setColor(const QColor& c) { m_color = c; }
+    QColor color() const { return m_color; }
+    void setBrushSize(int s) { m_size = qBound(1, s, 12); update(); }
+    void setOpacity(int o) { m_opacity = qBound(0, o, 255); }
+    void setRound(bool r) { m_round = r; update(); }
+    void setFilled(bool f) { m_filled = f; }
+    void setTemplateVisible(bool on) { m_template = on; update(); }
+    void setGridVisible(bool on) { m_grid = on; update(); }
+    void setSlim(bool s) { m_slim = s; update(); }
+    void undo()
+    {
+        if (m_pos <= 0)
+            return;
+        --m_pos;
+        m_img = m_undo.at(m_pos);
+        update();
+        if (onChanged)
+            onChanged();
+    }
+    void redo()
+    {
+        if (m_pos + 1 >= m_undo.size())
+            return;
+        ++m_pos;
+        m_img = m_undo.at(m_pos);
+        update();
+        if (onChanged)
+            onChanged();
+    }
+    std::function<void()> onChanged;
+    std::function<void(const QColor&)> onColorPicked;
+
+   protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter p(this);
+        p.fillRect(rect(), QColor(24, 28, 38));
+        const double z = zoom();
+        const QPointF o = origin();
+        const QRectF target(o, QSizeF(64 * z, 64 * z));
+        p.setClipRect(rect());
+        p.drawTiledPixmap(target.toRect(), m_checker);
+        p.drawImage(target, m_img);
+        if (m_template)
+            drawTemplate(p, z, o);
+        if (m_grid && z >= 6.0) {
+            p.setPen(QPen(QColor(255, 255, 255, 38), 0));
+            for (int i = 0; i <= 64; ++i) {
+                p.drawLine(QPointF(o.x() + i * z, o.y()), QPointF(o.x() + i * z, o.y() + 64 * z));
+                p.drawLine(QPointF(o.x(), o.y() + i * z), QPointF(o.x() + 64 * z, o.y() + i * z));
+            }
+        }
+        if (inside(m_hover) && m_tool != Fill && m_tool != Picker) {  // contorno del pincel
+            const int s = m_size;
+            const int x0 = m_hover.x() - (s - 1) / 2, y0 = m_hover.y() - (s - 1) / 2;
+            p.setPen(QPen(QColor(255, 255, 255, 210), 1));
+            p.setBrush(Qt::NoBrush);
+            p.drawRect(QRectF(o.x() + x0 * z, o.y() + y0 * z, s * z, s * z));
+        } else if (inside(m_hover)) {
+            p.setPen(QPen(QColor(255, 255, 255, 210), 1));
+            p.setBrush(Qt::NoBrush);
+            p.drawRect(QRectF(o.x() + m_hover.x() * z, o.y() + m_hover.y() * z, z, z));
+        }
+        p.setPen(QColor(255, 255, 255, 90));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(target);
+    }
+
+    void mousePressEvent(QMouseEvent* e) override
+    {
+        setFocus();
+        const QPoint t = texel(e->pos());
+        if (e->button() == Qt::MiddleButton) {
+            m_panning = true;
+            m_lastPos = e->pos();
+            setCursor(Qt::ClosedHandCursor);
+            return;
+        }
+        if (e->button() == Qt::RightButton) {
+            pick(t);
+            return;
+        }
+        if (e->button() != Qt::LeftButton || !inside(t))
+            return;
+        if (m_tool == Picker) {
+            pick(t);
+            return;
+        }
+        m_drawing = true;
+        m_start = t;
+        m_last = t;
+        m_base = m_img;
+        std::fill(m_touched.begin(), m_touched.end(), 0);
+        if (m_tool == Pencil || m_tool == Eraser) {
+            stampAt(m_img, t.x(), t.y(), m_tool == Eraser);
+        } else if (m_tool == Fill) {
+            floodFill(t.x(), t.y());
+            m_drawing = false;
+            commit();
+        }
+        update();
+        if (onChanged)
+            onChanged();
+    }
+
+    void mouseMoveEvent(QMouseEvent* e) override
+    {
+        m_hover = texel(e->pos());
+        if (m_panning) {
+            m_pan += QPointF(e->pos() - m_lastPos);
+            m_lastPos = e->pos();
+            update();
+            return;
+        }
+        if (m_drawing) {
+            const QPoint t = texel(e->pos());
+            if (m_tool == Pencil || m_tool == Eraser) {
+                drawLine(m_img, m_last, t, m_tool == Eraser);
+                m_last = t;
+            } else {
+                m_img = m_base;
+                drawShape(m_img, m_start, t);
+            }
+            if (onChanged)
+                onChanged();
+        }
+        update();
+    }
+
+    void mouseReleaseEvent(QMouseEvent* e) override
+    {
+        if (e->button() == Qt::MiddleButton && m_panning) {
+            m_panning = false;
+            unsetCursor();
+            return;
+        }
+        if (m_drawing && e->button() == Qt::LeftButton) {
+            m_drawing = false;
+            commit();
+        }
+    }
+
+    void leaveEvent(QEvent*) override
+    {
+        m_hover = QPoint(-1, -1);
+        update();
+    }
+
+    void wheelEvent(QWheelEvent* e) override
+    {
+        const double f = e->angleDelta().y() > 0 ? 1.15 : 1.0 / 1.15;
+        m_mul = qBound(1.0, m_mul * f, 8.0);
+        if (m_mul <= 1.001)
+            m_pan = QPointF(0, 0);
+        update();
+    }
+
+   private:
+    double zoom() const { return qMin(width(), height()) / 64.0 * m_mul; }
+    QPointF origin() const
+    {
+        const double z = zoom();
+        return QPointF((width() - 64 * z) / 2.0 + m_pan.x(), (height() - 64 * z) / 2.0 + m_pan.y());
+    }
+    QPoint texel(const QPoint& p) const
+    {
+        const double z = zoom();
+        const QPointF o = origin();
+        return QPoint(int(std::floor((p.x() - o.x()) / z)), int(std::floor((p.y() - o.y()) / z)));
+    }
+    static bool inside(const QPoint& p) { return p.x() >= 0 && p.y() >= 0 && p.x() < 64 && p.y() < 64; }
+
+    void commit()
+    {
+        while (m_undo.size() > m_pos + 1)
+            m_undo.removeLast();
+        m_undo.append(m_img);
+        if (m_undo.size() > 80)
+            m_undo.removeFirst();
+        m_pos = int(m_undo.size()) - 1;
+        update();
+        if (onChanged)
+            onChanged();
+    }
+
+    void pick(const QPoint& t)
+    {
+        if (!inside(t))
+            return;
+        const QColor c = QColor::fromRgba(m_img.pixel(t));
+        if (c.alpha() == 0)
+            return;
+        m_color = c;
+        if (onColorPicked)
+            onColorPicked(c);
+    }
+
+    // cada pixel se mezcla una sola vez por trazo: asi la opacidad no se acumula al pasar dos veces
+    void blend(QImage& img, int x, int y, bool erase)
+    {
+        if (!inside(QPoint(x, y)) || m_touched[size_t(y) * 64 + x])
+            return;
+        m_touched[size_t(y) * 64 + x] = 1;
+        const QRgb dst = img.pixel(x, y);
+        const double a = m_opacity / 255.0;
+        if (erase) {
+            img.setPixel(x, y, qRgba(qRed(dst), qGreen(dst), qBlue(dst), qRound(qAlpha(dst) * (1.0 - a))));
+            return;
+        }
+        const double sa = a * m_color.alphaF(), da = qAlpha(dst) / 255.0, oa = sa + da * (1.0 - sa);
+        if (oa <= 0.0) {
+            img.setPixel(x, y, 0);
+            return;
+        }
+        auto mix = [&](int s, int d) { return qBound(0, qRound((s * sa + d * da * (1.0 - sa)) / oa), 255); };
+        img.setPixel(x, y, qRgba(mix(m_color.red(), qRed(dst)), mix(m_color.green(), qGreen(dst)), mix(m_color.blue(), qBlue(dst)), qRound(oa * 255.0)));
+    }
+
+    void stampAt(QImage& img, int cx, int cy, bool erase)
+    {
+        const int s = m_size;
+        const int x0 = cx - (s - 1) / 2, y0 = cy - (s - 1) / 2;
+        for (int dy = 0; dy < s; ++dy) {
+            for (int dx = 0; dx < s; ++dx) {
+                if (m_round && s > 2) {
+                    const double fx = dx - (s - 1) / 2.0, fy = dy - (s - 1) / 2.0, rr = s / 2.0;
+                    if (fx * fx + fy * fy > rr * rr)
+                        continue;
+                }
+                blend(img, x0 + dx, y0 + dy, erase);
+            }
+        }
+    }
+
+    void drawLine(QImage& img, QPoint a, QPoint b, bool erase)
+    {
+        int x0 = a.x(), y0 = a.y();
+        const int x1 = b.x(), y1 = b.y();
+        const int dx = std::abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+        const int dy = -std::abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+        int err = dx + dy;
+        while (true) {
+            stampAt(img, x0, y0, erase);
+            if (x0 == x1 && y0 == y1)
+                break;
+            const int e2 = 2 * err;
+            if (e2 >= dy) {
+                err += dy;
+                x0 += sx;
+            }
+            if (e2 <= dx) {
+                err += dx;
+                y0 += sy;
+            }
+        }
+    }
+
+    void drawShape(QImage& img, QPoint a, QPoint b)
+    {
+        std::fill(m_touched.begin(), m_touched.end(), 0);
+        if (m_tool == Line) {
+            drawLine(img, a, b, false);
+            return;
+        }
+        const int x0 = qMin(a.x(), b.x()), x1 = qMax(a.x(), b.x()), y0 = qMin(a.y(), b.y()), y1 = qMax(a.y(), b.y());
+        if (m_tool == Rect) {
+            if (m_filled) {
+                for (int y = y0; y <= y1; ++y)
+                    for (int x = x0; x <= x1; ++x)
+                        blend(img, x, y, false);
+            } else {
+                drawLine(img, QPoint(x0, y0), QPoint(x1, y0), false);
+                drawLine(img, QPoint(x1, y0), QPoint(x1, y1), false);
+                drawLine(img, QPoint(x1, y1), QPoint(x0, y1), false);
+                drawLine(img, QPoint(x0, y1), QPoint(x0, y0), false);
+            }
+            return;
+        }
+        const double cx = (x0 + x1) / 2.0, cy = (y0 + y1) / 2.0, rx = (x1 - x0) / 2.0, ry = (y1 - y0) / 2.0;
+        if (m_filled) {
+            for (int y = y0; y <= y1; ++y) {
+                for (int x = x0; x <= x1; ++x) {
+                    const double nx = (x - cx) / (rx + 0.5), ny = (y - cy) / (ry + 0.5);
+                    if (nx * nx + ny * ny <= 1.0)
+                        blend(img, x, y, false);
+                }
+            }
+        } else {
+            const int steps = qMax(16, int((rx + ry) * 8));
+            for (int i = 0; i <= steps; ++i) {
+                const double ang = 2.0 * 3.14159265358979 * i / steps;
+                stampAt(img, qRound(cx + rx * std::cos(ang)), qRound(cy + ry * std::sin(ang)), false);
+            }
+        }
+    }
+
+    void floodFill(int x, int y)
+    {
+        if (!inside(QPoint(x, y)))
+            return;
+        const QRgb target = m_img.pixel(x, y);
+        QColor c = m_color;
+        c.setAlpha(qRound(m_color.alpha() * m_opacity / 255.0));
+        const QRgb repl = c.rgba();
+        if (target == repl)
+            return;
+        QList<QPoint> stack;
+        stack.append(QPoint(x, y));
+        while (!stack.isEmpty()) {
+            const QPoint p = stack.takeLast();
+            if (!inside(p) || m_img.pixel(p) != target)
+                continue;
+            m_img.setPixel(p, repl);
+            stack.append(QPoint(p.x() + 1, p.y()));
+            stack.append(QPoint(p.x() - 1, p.y()));
+            stack.append(QPoint(p.x(), p.y() + 1));
+            stack.append(QPoint(p.x(), p.y() - 1));
+        }
+    }
+
+    void drawTemplate(QPainter& p, double z, const QPointF& o)
+    {
+        const int aw = m_slim ? 3 : 4;
+        const StudioBox boxes[] = { { 0, 0, 8, 8, 8, "Cabeza" },      { 32, 0, 8, 8, 8, "Sombrero" },    { 16, 16, 8, 12, 4, "Torso" },
+                                    { 16, 32, 8, 12, 4, "Chaqueta" }, { 40, 16, aw, 12, 4, "Brazo D" },  { 40, 32, aw, 12, 4, "Manga D" },
+                                    { 32, 48, aw, 12, 4, "Brazo I" }, { 48, 48, aw, 12, 4, "Manga I" }, { 0, 16, 4, 12, 4, "Pierna D" },
+                                    { 0, 32, 4, 12, 4, "Pantalon D" }, { 16, 48, 4, 12, 4, "Pierna I" }, { 0, 48, 4, 12, 4, "Pantalon I" } };
+        auto face = [&](int x, int y, int w, int h, const QColor& c) { p.fillRect(QRectF(o.x() + x * z, o.y() + y * z, w * z, h * z), c); };
+        for (const StudioBox& b : boxes) {
+            face(b.u + b.d, b.v, b.w, b.d, QColor(255, 255, 255, 50));                 // arriba
+            face(b.u + b.d + b.w, b.v, b.w, b.d, QColor(150, 150, 150, 70));           // abajo
+            face(b.u, b.v + b.d, b.d, b.h, QColor(70, 220, 110, 70));                  // derecha
+            face(b.u + b.d, b.v + b.d, b.w, b.h, QColor(60, 160, 255, 70));            // frente
+            face(b.u + b.d + b.w, b.v + b.d, b.d, b.h, QColor(255, 90, 90, 70));       // izquierda
+            face(b.u + 2 * b.d + b.w, b.v + b.d, b.w, b.h, QColor(255, 220, 70, 70));  // espalda
+            if (z >= 5.0) {
+                QFont f = p.font();
+                f.setPixelSize(qMax(8, int(z * 1.5)));
+                p.setFont(f);
+                p.setPen(QColor(255, 255, 255, 170));
+                p.drawText(QPointF(o.x() + (b.u + b.d) * z + 2, o.y() + (b.v + b.d) * z + f.pixelSize()), QString::fromUtf8(b.name));
+            }
+        }
+    }
+
+    QImage m_img, m_base;
+    QList<QImage> m_undo;
+    int m_pos = 0;
+    QPixmap m_checker;
+    std::vector<char> m_touched;
+    Tool m_tool = Pencil;
+    QColor m_color = QColor(255, 255, 255);
+    int m_size = 1, m_opacity = 255;
+    bool m_round = false, m_filled = false, m_template = false, m_grid = true, m_slim = false;
+    bool m_drawing = false, m_panning = false;
+    QPoint m_start, m_last, m_hover = QPoint(-1, -1), m_lastPos;
+    QPointF m_pan;
+    double m_mul = 1.0;
+};
+
+// Editor de skins: herramientas de pintura, vista 3D en vivo, plantilla de zonas, capas y color.
+class SkinStudio : public QDialog {
+   public:
+    SkinStudio(const QImage& tex, bool slim, const QString& name, const QImage& cape, QWidget* parent) : QDialog(parent), m_slim(slim)
+    {
+        setWindowTitle(QObject::tr("Editor de skin"));
+        setMinimumSize(900, 580);
+        {
+            const QRect avail = screen() ? screen()->availableGeometry() : QRect(0, 0, 1280, 720);
+            resize(qMin(1280, int(avail.width() * 0.94)), qMin(820, int(avail.height() * 0.9)));
+        }
+        auto* root = new QVBoxLayout(this);
+        root->setContentsMargins(18, 16, 18, 14);
+        root->setSpacing(12);
+        auto* body = new QHBoxLayout();
+        body->setSpacing(14);
+
+        m_canvas = new TextureCanvas(tex, this);
+        m_canvas->setSlim(slim);
+
+        // herramientas
+        auto* tools = new QVBoxLayout();
+        tools->setSpacing(6);
+        auto* toolGroup = new QButtonGroup(this);
+        toolGroup->setExclusive(true);
+        const struct {
+            const char* text;
+            const char* tip;
+            TextureCanvas::Tool tool;
+        } defs[] = { { "Lapiz", "Lapiz (B)", TextureCanvas::Pencil },    { "Borrador", "Borrador (E)", TextureCanvas::Eraser },
+                     { "Relleno", "Cubo de relleno (G)", TextureCanvas::Fill }, { "Gotero", "Gotero (I). Clic derecho tambien", TextureCanvas::Picker },
+                     { "Linea", "Linea (L)", TextureCanvas::Line },         { "Rectangulo", "Rectangulo (R)", TextureCanvas::Rect },
+                     { "Circulo", "Circulo / elipse (C)", TextureCanvas::Ellipse } };
+        for (const auto& d : defs) {
+            auto* b = new QPushButton(QObject::tr(d.text), this);
+            b->setCheckable(true);
+            b->setProperty("seg", true);
+            b->setToolTip(QObject::tr(d.tip));
+            toolGroup->addButton(b);
+            tools->addWidget(b);
+            const TextureCanvas::Tool tool = d.tool;
+            connect(b, &QPushButton::clicked, this, [this, tool]() { m_canvas->setTool(tool); });
+            m_toolButtons.append(b);
+        }
+        m_toolButtons.first()->setChecked(true);
+        tools->addSpacing(8);
+        tools->addWidget(Sagiri::makeButton(this, QObject::tr("Deshacer"), false, [this]() { m_canvas->undo(); }, "undo"));
+        tools->addWidget(Sagiri::makeButton(this, QObject::tr("Rehacer"), false, [this]() { m_canvas->redo(); }));
+        tools->addStretch(1);
+        auto* toolsW = new QWidget(this);
+        toolsW->setLayout(tools);
+        toolsW->setFixedWidth(124);
+        body->addWidget(toolsW);
+
+        // vista 3D
+        m_view = new Sagiri::SkinView(this);
+        m_view->setMinimumWidth(280);
+        m_view->setCape(cape);
+        body->addWidget(m_view, 1);
+
+        // textura y controles
+        auto* right = new QVBoxLayout();
+        right->setSpacing(8);
+        auto* hint = new QLabel(QObject::tr("<b>Textura</b>  (clic izquierdo pinta, clic derecho gotero, rueda = zoom, boton del medio = mover)"), this);
+        hint->setWordWrap(true);
+        right->addWidget(hint);
+        right->addWidget(m_canvas, 1);
+
+        auto* colorRow = new QHBoxLayout();
+        m_swatch = new QPushButton(this);
+        m_swatch->setFixedSize(46, 32);
+        connect(m_swatch, &QPushButton::clicked, this, [this]() {
+            const QColor c = QColorDialog::getColor(m_canvas->color(), this, QObject::tr("Color"), QColorDialog::ShowAlphaChannel);
+            if (c.isValid())
+                setColor(c);
+        });
+        m_hex = new QLineEdit(this);
+        m_hex->setMaximumWidth(120);
+        connect(m_hex, &QLineEdit::editingFinished, this, [this]() {
+            const QColor c(m_hex->text().trimmed());
+            if (c.isValid())
+                setColor(c);
+        });
+        colorRow->addWidget(new QLabel(QObject::tr("Color:"), this));
+        colorRow->addWidget(m_swatch);
+        colorRow->addWidget(m_hex);
+        colorRow->addStretch(1);
+        right->addLayout(colorRow);
+        static const char* kPalette[] = { "#000000", "#3a3a3a", "#7a7a7a", "#bdbdbd", "#ffffff", "#f5cba7", "#d9a066", "#a9714b", "#7b4a2d", "#4a2c17", "#ff2d2d", "#ff8a1f",
+                                          "#ffd60a", "#8bdc3c", "#1e9e4a", "#22c7c7", "#2b6fff", "#1b2a8a", "#7a3cff", "#d63cff", "#ff5fa8", "#8f2a2a", "#2f4f2f", "#c9b27a" };
+        auto* pal = new QGridLayout();
+        pal->setSpacing(4);
+        int pi = 0;
+        for (const char* hexc : kPalette) {
+            auto* pb = new QPushButton(this);
+            pb->setFixedSize(22, 22);
+            pb->setCursor(Qt::PointingHandCursor);
+            pb->setStyleSheet(QString("QPushButton{background:%1;border:1px solid rgba(255,255,255,0.35);border-radius:6px;padding:0;}QPushButton:hover{border:2px solid #ffffff;}").arg(hexc));
+            const QColor pc(hexc);
+            connect(pb, &QPushButton::clicked, this, [this, pc]() { setColor(pc); });
+            pal->addWidget(pb, pi / 12, pi % 12);
+            ++pi;
+        }
+        right->addLayout(pal);
+        m_recentRow = new QHBoxLayout();
+        m_recentRow->setSpacing(4);
+        right->addWidget(new QLabel(QObject::tr("Usados hace poco"), this));
+        right->addLayout(m_recentRow);
+
+        auto addSlider = [this, right](const QString& label, int lo, int hi, int val, const std::function<void(int)>& fn) {
+            auto* row = new QHBoxLayout();
+            auto* l = new QLabel(label, this);
+            l->setMinimumWidth(78);
+            auto* s = new QSlider(Qt::Horizontal, this);
+            s->setRange(lo, hi);
+            s->setValue(val);
+            auto* v = new QLabel(QString::number(val), this);
+            v->setMinimumWidth(34);
+            connect(s, &QSlider::valueChanged, this, [v, fn](int x) {
+                v->setText(QString::number(x));
+                fn(x);
+            });
+            row->addWidget(l);
+            row->addWidget(s, 1);
+            row->addWidget(v);
+            right->addLayout(row);
+        };
+        addSlider(QObject::tr("Tamano"), 1, 8, 1, [this](int x) { m_canvas->setBrushSize(x); });
+        addSlider(QObject::tr("Opacidad"), 0, 255, 255, [this](int x) { m_canvas->setOpacity(x); });
+
+        auto* shapeRow = new QHBoxLayout();
+        auto* shapeGroup = new QButtonGroup(this);
+        auto* sq = new QPushButton(QObject::tr("Cuadrado"), this);
+        auto* rd = new QPushButton(QObject::tr("Redondo"), this);
+        for (auto* sb : { sq, rd }) {
+            sb->setCheckable(true);
+            sb->setProperty("seg", true);
+            shapeGroup->addButton(sb);
+            shapeRow->addWidget(sb);
+        }
+        sq->setChecked(true);
+        connect(sq, &QPushButton::clicked, this, [this]() { m_canvas->setRound(false); });
+        connect(rd, &QPushButton::clicked, this, [this]() { m_canvas->setRound(true); });
+        auto* filled = new Sagiri::UiCheckBox(QObject::tr("Formas rellenas"), this);
+        connect(filled, &QCheckBox::toggled, this, [this](bool on) { m_canvas->setFilled(on); });
+        shapeRow->addWidget(filled);
+        shapeRow->addStretch(1);
+        right->addLayout(shapeRow);
+
+        auto* viewRow = new QHBoxLayout();
+        auto* grid = new Sagiri::UiCheckBox(QObject::tr("Cuadricula"), this);
+        grid->setChecked(true);
+        connect(grid, &QCheckBox::toggled, this, [this](bool on) { m_canvas->setGridVisible(on); });
+        auto* tpl = new Sagiri::UiCheckBox(QObject::tr("Plantilla de zonas"), this);
+        connect(tpl, &QCheckBox::toggled, this, [this](bool on) { m_canvas->setTemplateVisible(on); });
+        viewRow->addWidget(grid);
+        viewRow->addWidget(tpl);
+        viewRow->addStretch(1);
+        right->addLayout(viewRow);
+
+        auto* layerRow = new QHBoxLayout();
+        layerRow->addWidget(new QLabel(QObject::tr("Capas en la vista 3D:"), this));
+        const struct {
+            const char* text;
+            bool* flag;
+        } layers[] = { { "Sombrero", &m_showHat }, { "Chaqueta", &m_showJacket }, { "Mangas", &m_showSleeves }, { "Pantalones", &m_showPants } };
+        for (const auto& ly : layers) {
+            auto* cb = new Sagiri::UiCheckBox(QObject::tr(ly.text), this);
+            cb->setChecked(true);
+            bool* flag = ly.flag;
+            connect(cb, &QCheckBox::toggled, this, [this, flag](bool on) {
+                *flag = on;
+                refreshPreview();
+            });
+            layerRow->addWidget(cb);
+        }
+        layerRow->addStretch(1);
+        right->addLayout(layerRow);
+
+        auto* armRow = new QHBoxLayout();
+        armRow->addWidget(new QLabel(QObject::tr("Brazos:"), this));
+        auto* armGroup = new QButtonGroup(this);
+        auto* steve = new QPushButton(QObject::tr("Ancho (Steve)"), this);
+        auto* alex = new QPushButton(QObject::tr("Delgado (Alex)"), this);
+        for (auto* ab : { steve, alex }) {
+            ab->setCheckable(true);
+            ab->setProperty("seg", true);
+            armGroup->addButton(ab);
+            armRow->addWidget(ab);
+        }
+        (slim ? alex : steve)->setChecked(true);
+        connect(steve, &QPushButton::clicked, this, [this]() {
+            m_slim = false;
+            m_canvas->setSlim(false);
+            refreshPreview();
+        });
+        connect(alex, &QPushButton::clicked, this, [this]() {
+            m_slim = true;
+            m_canvas->setSlim(true);
+            refreshPreview();
+        });
+        armRow->addStretch(1);
+        right->addLayout(armRow);
+
+        auto* rightW = new QWidget(this);
+        rightW->setLayout(right);
+        rightW->setMinimumWidth(440);
+        body->addWidget(rightW, 2);
+        root->addLayout(body, 1);
+
+        // barra de abajo: nombre y botones siempre visibles
+        auto* bottom = new QHBoxLayout();
+        bottom->addWidget(new QLabel(QObject::tr("Nombre de la skin:"), this));
+        m_name = new QLineEdit(name, this);
+        bottom->addWidget(m_name, 1);
+        bottom->addWidget(Sagiri::makeButton(this, QObject::tr("Cancelar"), false, [this]() { reject(); }));
+        bottom->addWidget(Sagiri::makeButton(this, QObject::tr("Guardar skin"), true, [this]() {
+            if (!skinName().isEmpty())
+                accept();
+        }, "check"));
+        root->addLayout(bottom);
+
+        m_canvas->onChanged = [this]() { refreshPreview(); };
+        m_canvas->onColorPicked = [this](const QColor& c) { setColor(c); };
+        setColor(QColor(255, 255, 255), false);
+        refreshPreview();
+        for (auto* b : findChildren<QPushButton*>()) {
+            b->setAutoDefault(false);
+            b->setDefault(false);
+        }
+    }
+    QImage result() const { return m_canvas->image(); }
+    QString skinName() const { return m_name->text().trimmed(); }
+    bool slim() const { return m_slim; }
+
+   protected:
+    void keyPressEvent(QKeyEvent* e) override
+    {
+        if (e->modifiers() & Qt::ControlModifier) {
+            if (e->key() == Qt::Key_Z) {
+                m_canvas->undo();
+                return;
+            }
+            if (e->key() == Qt::Key_Y) {
+                m_canvas->redo();
+                return;
+            }
+        }
+        static const int keys[] = { Qt::Key_B, Qt::Key_E, Qt::Key_G, Qt::Key_I, Qt::Key_L, Qt::Key_R, Qt::Key_C };
+        if (!(e->modifiers() & ~Qt::ShiftModifier)) {
+            for (int i = 0; i < 7; ++i) {
+                if (e->key() == keys[i] && i < m_toolButtons.size()) {
+                    m_toolButtons.at(i)->click();
+                    return;
+                }
+            }
+        }
+        QDialog::keyPressEvent(e);
+    }
+
+   private:
+    void setColor(const QColor& c, bool remember = true)
+    {
+        m_canvas->setColor(c);
+        m_swatch->setStyleSheet(QString("QPushButton{background:%1;border:1px solid rgba(255,255,255,0.55);border-radius:8px;}").arg(c.name(QColor::HexArgb)));
+        m_hex->setText(c.name());
+        if (!remember)
+            return;
+        m_recent.removeAll(c);
+        m_recent.prepend(c);
+        while (m_recent.size() > 12)
+            m_recent.removeLast();
+        Sagiri::clearLayout(m_recentRow);
+        for (const QColor& rc : m_recent) {
+            auto* b = new QPushButton();
+            b->setFixedSize(22, 22);
+            b->setCursor(Qt::PointingHandCursor);
+            b->setStyleSheet(QString("QPushButton{background:%1;border:1px solid rgba(255,255,255,0.35);border-radius:6px;padding:0;}QPushButton:hover{border:2px solid #ffffff;}").arg(rc.name(QColor::HexArgb)));
+            connect(b, &QPushButton::clicked, this, [this, rc]() { setColor(rc); });
+            m_recentRow->addWidget(b);
+        }
+        m_recentRow->addStretch(1);
+    }
+
+    void refreshPreview()
+    {
+        QImage img = m_canvas->image();
+        auto clear = [&img](int x, int y, int w, int h) {
+            for (int yy = y; yy < y + h; ++yy)
+                for (int xx = x; xx < x + w; ++xx)
+                    img.setPixel(xx, yy, 0);
+        };
+        if (!m_showHat)
+            clear(32, 0, 32, 16);
+        if (!m_showJacket)
+            clear(16, 32, 24, 16);
+        if (!m_showSleeves) {
+            clear(40, 32, 16, 16);
+            clear(48, 48, 16, 16);
+        }
+        if (!m_showPants) {
+            clear(0, 32, 16, 16);
+            clear(0, 48, 16, 16);
+        }
+        m_view->setSkin(img, m_slim);
+    }
+
+    TextureCanvas* m_canvas = nullptr;
+    Sagiri::SkinView* m_view = nullptr;
+    QLineEdit* m_name = nullptr;
+    QLineEdit* m_hex = nullptr;
+    QPushButton* m_swatch = nullptr;
+    QHBoxLayout* m_recentRow = nullptr;
+    QList<QPushButton*> m_toolButtons;
+    QList<QColor> m_recent;
+    bool m_slim = false, m_showHat = true, m_showJacket = true, m_showSleeves = true, m_showPants = true;
+};
+
+}  // namespace
+
 void SkinsPage::editSelected()
 {
     auto* skin = m_list ? m_list->skin(m_selected) : nullptr;
@@ -1560,30 +2293,31 @@ void SkinsPage::editSelected()
         emit toast(tr("Elige primero una skin."));
         return;
     }
-    SkinEditorDialog dlg(this, skin->getTexture(), skin->getModel() == SkinModel::SLIM, skin->name());
+    const QString capeId = skin->getCapeId();  // se guarda antes: la lista puede moverse en memoria al instalar
+    SkinStudio dlg(skin->getTexture(), skin->getModel() == SkinModel::SLIM, skin->name() + " editada", m_capes.value(capeId), this);
     if (dlg.exec() != QDialog::Accepted)
         return;
-    QTemporaryDir tmp;
-    const QString file = tmp.filePath("skin.png");
-    if (!tmp.isValid() || !dlg.image().save(file, "PNG")) {
-        emit toast(tr("No pude guardar la skin."));
-        return;
-    }
-    QString name = dlg.skinName().trimmed();
+    QString name = dlg.skinName();
     name.replace(QRegularExpression("[\\\\/:*?\"<>|]"), "_");
     if (name.isEmpty())
-        name = skin->name() + " editada";
-    const QString capeId = skin->getCapeId();  // se guarda antes: la lista puede moverse en memoria al instalar
+        name = "skin editada";
+    QTemporaryDir tmp;
+    const QString file = tmp.filePath("skin.png");
+    if (!tmp.isValid() || !dlg.result().save(file, "PNG")) {
+        emit toast(tr("No pude guardar la skin editada."));
+        return;
+    }
+    const bool slim = dlg.slim();
     const QString msg = m_list->installSkin(file, name + ".png");
     if (!msg.isEmpty()) {
         emit toast(msg);
         return;
     }
-    for (int r = 0; r < m_list->rowCount(); ++r) {  // la skin nueva conserva el modelo elegido en el editor y la capa
+    for (int r = 0; r < m_list->rowCount(); ++r) {  // la skin nueva conserva el modelo elegido y la capa
         const QString key = m_list->data(m_list->index(r), Qt::UserRole).toString();
         auto* ns = m_list->skin(key);
         if (ns && ns->name() == name) {
-            ns->setModel(dlg.slim() ? SkinModel::SLIM : SkinModel::CLASSIC);
+            ns->setModel(slim ? SkinModel::SLIM : SkinModel::CLASSIC);
             ns->setCapeId(capeId);
             m_list->save();
             m_selected = key;
@@ -2620,4 +3354,226 @@ void SetupDialog::goTo(int index)
     m_step->setText(tr("Paso %1 de %2").arg(index + 1).arg(m_stack->count()));
     m_back->setEnabled(index > 0);
     m_next->setText(index + 1 >= m_stack->count() ? tr("Terminar") : tr("Siguiente"));
+}
+
+// ================================================================= BedrockPage
+namespace {
+// Los nombres de los packs a veces son claves ("pack.name") que estan en texts/*.lang
+QString bedrockText(const QString& value, const QString& packDir)
+{
+    if (value.isEmpty() || value.contains(' ') || !(value.startsWith("pack.") || value.contains(".name") || value.contains(".description") || value.startsWith("resourcePack.")))
+        return value;
+    for (const char* lang : { "en_US", "es_ES", "es_MX", "en_GB" }) {
+        QFile f(QDir(packDir).filePath(QString("texts/%1.lang").arg(lang)));
+        if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+            continue;
+        while (!f.atEnd()) {
+            const QString line = QString::fromUtf8(f.readLine()).trimmed();
+            if (line.startsWith(value + "=")) {
+                QString v = line.mid(value.size() + 1);
+                const int c = v.indexOf("\t#");
+                if (c >= 0)
+                    v = v.left(c);
+                return v.trimmed();
+            }
+        }
+    }
+    return value;
+}
+}  // namespace
+
+BedrockPage::BedrockPage(QWidget* parent) : QWidget(parent)
+{
+    auto* v = new QVBoxLayout(this);
+    v->setContentsMargins(0, 0, 0, 0);
+    v->setSpacing(12);
+    auto* head = new QHBoxLayout();
+    head->setSpacing(16);
+    auto* ic = new QLabel(this);
+    ic->setPixmap(Sagiri::roundedPixmap(Sagiri::gameIcon(0), 84, 84, 18));
+    head->addWidget(ic);
+    auto* tl = new QVBoxLayout();
+    tl->addWidget(new QLabel(tr("<h1>Minecraft Bedrock</h1>"), this));
+    m_info = new QLabel(this);
+    m_info->setStyleSheet("color:#9aa7c7;");
+    tl->addWidget(m_info);
+    head->addLayout(tl, 1);
+    head->addWidget(Sagiri::makeButton(this, tr("Abrir carpeta"), false, []() {
+        const QStringList d = Sagiri::bedrockDataDirs();
+        if (!d.isEmpty())
+            QDesktopServices::openUrl(QUrl::fromLocalFile(d.first()));
+    }, "folder"));
+    head->addWidget(Sagiri::makeButton(this, tr("Jugar"), true, [this]() {
+        if (m_launch)
+            m_launch();
+    }, "play"));
+    v->addLayout(head);
+
+    auto* tabs = new QHBoxLayout();
+    auto* grp = new QButtonGroup(this);
+    grp->setExclusive(true);
+    auto* tex = new QPushButton(tr("Texturas"), this);
+    auto* add = new QPushButton(tr("Complementos"), this);
+    for (auto* b : { tex, add }) {
+        b->setCheckable(true);
+        b->setProperty("seg", true);
+        grp->addButton(b);
+        tabs->addWidget(b);
+    }
+    tex->setChecked(true);
+    connect(tex, &QPushButton::clicked, this, [this]() {
+        m_tab = "resource";
+        rebuild();
+    });
+    connect(add, &QPushButton::clicked, this, [this]() {
+        m_tab = "behavior";
+        rebuild();
+    });
+    tabs->addStretch(1);
+    auto* hid = new Sagiri::UiCheckBox(tr("Mostrar ocultos"), this);
+    connect(hid, &QCheckBox::toggled, this, [this](bool on) {
+        m_showHidden = on;
+        rebuild();
+    });
+    tabs->addWidget(hid);
+    tabs->addWidget(Sagiri::makeButton(this, tr("Actualizar"), false, [this]() { reload(); }, "refresh"));
+    v->addLayout(tabs);
+
+    auto* host = new QWidget();
+    m_list = new QVBoxLayout(host);
+    m_list->setContentsMargins(0, 0, 0, 0);
+    m_list->setSpacing(10);
+    v->addWidget(wrapScroll(host), 1);
+}
+
+void BedrockPage::reload()
+{
+    m_packs = scan();
+    rebuild();
+}
+
+QList<BedrockPage::Pack> BedrockPage::scan() const
+{
+    QList<Pack> out;
+    QSet<QString> seen;
+    const struct {
+        const char* sub;
+        const char* kind;
+        bool dev;
+    } kinds[] = { { "resource_packs", "resource", false },
+                  { "behavior_packs", "behavior", false },
+                  { "development_resource_packs", "resource", true },
+                  { "development_behavior_packs", "behavior", true } };
+    for (const QString& base : Sagiri::bedrockDataDirs()) {
+        for (const auto& k : kinds) {
+            const QFileInfoList dirs = QDir(QDir(base).filePath(k.sub)).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+            for (const QFileInfo& fi : dirs) {
+                if (seen.contains(fi.absoluteFilePath()))
+                    continue;
+                QFile mf(QDir(fi.absoluteFilePath()).filePath("manifest.json"));
+                if (!mf.open(QIODevice::ReadOnly))
+                    continue;
+                QByteArray raw = mf.readAll();
+                if (raw.startsWith("\xEF\xBB\xBF"))
+                    raw.remove(0, 3);
+                const QJsonObject header = QJsonDocument::fromJson(raw).object().value("header").toObject();
+                Pack p;
+                p.dir = fi.absoluteFilePath();
+                p.kind = QString::fromLatin1(k.kind);
+                p.dev = k.dev;
+                p.uuid = header.value("uuid").toString();
+                p.name = bedrockText(header.value("name").toString(), p.dir);
+                p.desc = bedrockText(header.value("description").toString(), p.dir);
+                if (p.name.isEmpty())
+                    p.name = fi.fileName();
+                const QJsonArray ver = header.value("version").toArray();
+                if (ver.size() >= 3)
+                    p.version = QString("%1.%2.%3").arg(ver.at(0).toInt()).arg(ver.at(1).toInt()).arg(ver.at(2).toInt());
+                for (const char* img : { "pack_icon.png", "pack_icon.jpg", "world_icon.jpeg" }) {
+                    if (QFileInfo::exists(QDir(p.dir).filePath(img))) {
+                        p.iconPath = QDir(p.dir).filePath(img);
+                        break;
+                    }
+                }
+                seen.insert(p.dir);
+                out << p;
+            }
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const Pack& a, const Pack& b) { return a.name.toLower() < b.name.toLower(); });
+    return out;
+}
+
+void BedrockPage::rebuild()
+{
+    Sagiri::clearLayout(m_list);
+    const QStringList hidden = Sagiri::Config::get().value("bedrock_hidden").toStringList();
+    int shown = 0, hiddenCount = 0;
+    for (const Pack& p : m_packs) {
+        if (p.kind != m_tab)
+            continue;
+        const QString key = p.uuid.isEmpty() ? p.dir : p.uuid;
+        const bool isHidden = hidden.contains(key);
+        if (isHidden)
+            ++hiddenCount;
+        if (isHidden && !m_showHidden)
+            continue;
+        auto* f = new Sagiri::GlassFrame();
+        f->setObjectName("card");
+        auto* h = new QHBoxLayout(f);
+        h->setContentsMargins(14, 12, 14, 12);
+        h->setSpacing(14);
+        auto* ic = new QLabel(f);
+        ic->setFixedSize(56, 56);
+        ic->setAlignment(Qt::AlignCenter);
+        ic->setStyleSheet("background:rgba(255,255,255,0.07);border-radius:12px;");
+        const QPixmap pm(p.iconPath);
+        if (!p.iconPath.isEmpty() && !pm.isNull())
+            ic->setPixmap(Sagiri::roundedPixmap(pm, 56, 56, 12));
+        else
+            ic->setPixmap(Sagiri::icon("box", QColor(255, 255, 255, 150), 28).pixmap(28, 28));
+        h->addWidget(ic, 0, Qt::AlignTop);
+        auto* col = new QVBoxLayout();
+        col->setSpacing(4);
+        QString title = QString("<b>%1</b>").arg(p.name.toHtmlEscaped());
+        if (!p.version.isEmpty())
+            title += QString(" <span style='color:#9aa7c7'>%1</span>").arg(p.version.toHtmlEscaped());
+        if (p.dev)
+            title += QString(" <span style='color:#9aa7c7'>(%1)</span>").arg(tr("desarrollo"));
+        if (isHidden)
+            title += QString(" <span style='color:#9aa7c7'>(%1)</span>").arg(tr("oculto"));
+        auto* tt = new QLabel(title, f);
+        tt->setWordWrap(true);
+        col->addWidget(tt);
+        if (!p.desc.isEmpty()) {
+            auto* dd = new QLabel(p.desc.left(160), f);
+            dd->setWordWrap(true);
+            dd->setStyleSheet("color:#b9c2da;");
+            col->addWidget(dd);
+        }
+        h->addLayout(col, 1);
+        h->addWidget(Sagiri::makeButton(f, isHidden ? tr("Mostrar") : tr("Ocultar"), false, [this, key]() {
+            auto& cfg = Sagiri::Config::get();
+            QStringList l = cfg.value("bedrock_hidden").toStringList();
+            if (l.contains(key))
+                l.removeAll(key);
+            else
+                l << key;
+            cfg.setValueQuiet("bedrock_hidden", l);
+            rebuild();
+        }), 0, Qt::AlignVCenter);
+        Sagiri::fadeIn(f, qMin(shown * 30, 300));
+        m_list->addWidget(f);
+        ++shown;
+    }
+    if (Sagiri::bedrockDataDirs().isEmpty())
+        m_info->setText(tr("No encontre la carpeta de datos de Minecraft Bedrock (abre el juego una vez)."));
+    else
+        m_info->setText(tr("%1 en esta pestana, %2 ocultos. Ocultar no borra nada: solo los quita de esta lista.").arg(shown).arg(hiddenCount));
+    if (shown == 0) {
+        auto* none = new QLabel(m_tab == "resource" ? tr("No hay texturas instaladas.") : tr("No hay complementos instalados."));
+        none->setStyleSheet("color:#9aa7c7;");
+        m_list->addWidget(none);
+    }
+    m_list->addStretch(1);
 }

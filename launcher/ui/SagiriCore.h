@@ -16,6 +16,7 @@
 #include <QSettings>
 #include <QStringList>
 #include <QDateTime>
+#include <QJsonObject>
 #include <QElapsedTimer>
 #include <QTimer>
 #include <QCheckBox>
@@ -31,6 +32,7 @@ class QEnterEvent;
 class QPaintEvent;
 class QPainter;
 class QScrollArea;
+class QLocalSocket;
 class QVariantAnimation;
 class QMouseEvent;
 class QShowEvent;
@@ -380,5 +382,39 @@ class GlassLabel : public QLabel {  // etiqueta sencilla (antes llevaba un borde
     explicit GlassLabel(QWidget* parent = nullptr) : QLabel(parent) {}
     GlassLabel(const QString& text, QWidget* parent = nullptr) : QLabel(text, parent) {}
 };
+
+
+// Presencia de Discord (Rich Presence) por la conexion local de Discord: no necesita librerias extra.
+class DiscordPresence : public QObject {
+   public:
+    explicit DiscordPresence(QObject* parent = nullptr);
+    void setApplicationId(const QString& id);
+    void setEnabled(bool on);
+    void setActivity(const QString& details, const QString& state, bool playing);
+
+   private:
+    void connectNow();
+    void sendFrame(int op, const QJsonObject& obj);
+    void sendActivity(bool clear = false);
+    void readData();
+    QLocalSocket* m_sock = nullptr;
+    QTimer* m_retry = nullptr;
+    QString m_appId, m_details, m_state;
+    QByteArray m_buf;
+    qint64 m_startSec = 0;
+    int m_tryIndex = 0;
+    bool m_enabled = false, m_ready = false, m_playing = false;
+};
+
+
+// Otros juegos de Minecraft instalados en Windows (Bedrock y Dungeons).
+struct MinecraftGame {
+    QString id;      // "bedrock" o "dungeons"
+    QString name;
+    QString launch;  // identificador de la aplicacion de Windows, "steam://..." o "uri:..."
+};
+QList<MinecraftGame> detectMinecraftGames();  // tarda un poco (usa PowerShell): llamar desde un hilo
+void launchMinecraftGame(const MinecraftGame& g);
+QStringList bedrockDataDirs();  // carpetas com.mojang de Bedrock (texturas, complementos, mundos)
 
 }  // namespace Sagiri

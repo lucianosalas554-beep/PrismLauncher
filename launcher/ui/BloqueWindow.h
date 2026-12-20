@@ -5,6 +5,9 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QVariantMap>
+#include <QSet>
+#include <QHash>
 #include <QList>
 #include <QMainWindow>
 #include <QPair>
@@ -16,11 +19,18 @@
 
 class InstancePage;
 class MainWindow;
+namespace Sagiri {
+class DiscordPresence;
+}
+class QDragEnterEvent;
+class QDropEvent;
 class OtherLaunchersPage;
+class BedrockPage;
 class SagiriShotsPage;
 class SkinsPage;
 class QButtonGroup;
 class QCheckBox;
+class QFrame;
 class QComboBox;
 class QGridLayout;
 class QHBoxLayout;
@@ -40,9 +50,11 @@ class BloqueWindow : public QMainWindow {
     void closeEvent(QCloseEvent* e) override;
     bool eventFilter(QObject* obj, QEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
+    void dragEnterEvent(QDragEnterEvent* e) override;
+    void dropEvent(QDropEvent* e) override;
 
    private:
-    enum Page { PageLibrary = 0, PageDiscover = 1, PageSkins = 2, PageVideos = 3, PageAccount = 4, PageSettings = 5, PageInstance = 6, PageDownloads = 7, PageOthers = 8, PageShots = 9 };
+    enum Page { PageLibrary = 0, PageDiscover = 1, PageSkins = 2, PageVideos = 3, PageAccount = 4, PageSettings = 5, PageInstance = 6, PageDownloads = 7, PageOthers = 8, PageShots = 9, PageBedrock = 10 };
 
     QWidget* makeLibrary();
     QWidget* makeDiscover();
@@ -75,6 +87,13 @@ class BloqueWindow : public QMainWindow {
     void openFolder(const QString& id);
     void createInstance();
     void renameInstance(const QString& id);
+    bool installLocalFile(const QString& path, const QString& instId);
+    void detectGames();
+    void addGameCards();
+    void loadInstalled(const QString& instId, const std::function<void()>& done);
+    void applyInstalledMarks();
+    void markInstalledRow(QFrame* row, const QString& key, const QString& type, const QString& id);
+    void checkThenInstall(const QString& instId, const QString& key, const std::function<void()>& install);
     void showSetupIfNeeded();
     void importModpack(const QString& path, const QString& name, int hubId = 0, const QString& iconKey = QString());
     QString pickInstance();
@@ -112,6 +131,10 @@ class BloqueWindow : public QMainWindow {
     QWidget* m_othersBanner = nullptr;
     QLabel* m_othersText = nullptr;
     int m_othersPending = 0;
+    Sagiri::DiscordPresence* m_discord = nullptr;
+    BedrockPage* m_bedrock = nullptr;
+    QList<QVariantMap> m_games;
+    QHash<QString, QSet<QString>> m_installed;
     QTimer m_blurPersist;
     QTimer m_alphaPersist;
     int m_blurValue = 0;

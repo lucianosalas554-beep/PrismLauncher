@@ -273,3 +273,29 @@ class SetupDialog : public QDialog {
     bool m_desktop = true;
     bool m_start = false;
 };
+
+// Pagina de Minecraft Bedrock: texturas y complementos instalados (se pueden ocultar de la lista).
+class BedrockPage : public QWidget {
+    Q_OBJECT
+   public:
+    explicit BedrockPage(QWidget* parent = nullptr);
+    void setLaunchHandler(const std::function<void()>& fn) { m_launch = fn; }
+    void reload();
+
+   signals:
+    void toast(const QString& text);
+
+   private:
+    struct Pack {
+        QString name, desc, version, uuid, dir, iconPath, kind;
+        bool dev = false;
+    };
+    QList<Pack> scan() const;
+    void rebuild();
+    std::function<void()> m_launch;
+    QList<Pack> m_packs;
+    QString m_tab = "resource";
+    bool m_showHidden = false;
+    QVBoxLayout* m_list = nullptr;
+    QLabel* m_info = nullptr;
+};

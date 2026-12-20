@@ -18,6 +18,14 @@
 #include <QHideEvent>
 #include <QFile>
 #include <QGraphicsOpacityEffect>
+#include <QRegularExpression>
+#include <QDesktopServices>
+#include <QSettings>
+#include <QProcess>
+#include <QJsonObject>
+#include <QJsonDocument>
+#include <QUuid>
+#include <QLocalSocket>
 #include <QMainWindow>
 #include <QDialog>
 #include <QPropertyAnimation>
@@ -291,6 +299,8 @@ QMenu#cardMenu::item { padding:6px 12px 6px 42px; margin:3px 0; background:trans
 QMenu#cardMenu::item:selected { background:transparent; }
 QMenu#cardMenu::separator { height:2px; margin:6px 0; background:transparent; }
 QMenu#cardMenu::right-arrow { image:none; width:0; }
+#topbar { background:@SIDE; border-bottom:1px solid rgba(255,255,255,0.18); }
+#side { border-right:1px solid rgba(255,255,255,0.14); }
 QToolTip { background:@SOLID; color:@TEXT; border:1px solid @LINE; padding:4px; }
 )QSS";
     {
@@ -470,6 +480,12 @@ QIcon icon(const QString& name, const QColor& color, int size)
         a.moveTo(16, 9);
         a.cubicTo(18, 11, 18, 13, 16, 15);
         p.drawPath(a);
+    } else if (name == "sun") {  // shaders
+        p.drawEllipse(QPointF(12, 12), 4.2, 4.2);
+        for (int i = 0; i < 8; ++i) {
+            const double ang = i * 3.14159265358979 / 4.0;
+            p.drawLine(QPointF(12 + 7.2 * std::cos(ang), 12 + 7.2 * std::sin(ang)), QPointF(12 + 9.8 * std::cos(ang), 12 + 9.8 * std::sin(ang)));
+        }
     } else if (name == "dots") {  // tres puntos verticales
         p.setPen(Qt::NoPen);
         p.setBrush(color);
@@ -2151,6 +2167,273 @@ QPixmap skinRender(const QImage& texIn, bool slim, int outW, int outH, const Ski
     }
     p.end();
     return QPixmap::fromImage(canvas.scaled(qMax(8, outW), qMax(8, outH), Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+}
+
+// ------------------------------------------------------------ Discord (Rich Presence)
+DiscordPresence::DiscordPresence(QObject* parent) : QObject(parent)
+{
+    m_sock = new QLocalSocket(this);
+    m_retry = new QTimer(this);
+    m_retry->setInterval(15000);  // si Discord se abre despues, se vuelve a intentar
+    connect(m_retry, &QTimer::timeout, this, [this]() {
+        if (m_enabled && !m_ready && m_sock->state() == QLocalSocket::UnconnectedState) {
+            m_tryIndex = 0;
+            connectNow();
+        }
+    });
+    connect(m_sock, &QLocalSocket::connected, this, [this]() {
+        QJsonObject hs;
+        hs["v"] = 1;
+        hs["client_id"] = m_appId;
+        sendFrame(0, hs);
+    });
+    connect(m_sock, &QLocalSocket::readyRead, this, [this]() { readData(); });
+    connect(m_sock, &QLocalSocket::disconnected, this, [this]() { m_ready = false; });
+    connect(m_sock, &QLocalSocket::errorOccurred, this, [this](QLocalSocket::LocalSocketError) {
+        m_ready = false;
+        if (m_enabled && m_tryIndex < 9) {  // Discord usa discord-ipc-0 ... discord-ipc-9
+            ++m_tryIndex;
+            QTimer::singleShot(0, this, [this]() { connectNow(); });
+        }
+    });
+    m_startSec = QDateTime::currentSecsSinceEpoch();
+}
+
+void DiscordPresence::connectNow()
+{
+    if (!m_enabled || m_appId.isEmpty())
+        return;
+    m_sock->abort();
+    m_buf.clear();
+#ifdef Q_OS_WIN
+    m_sock->connectToServer("discord-ipc-" + QString::number(m_tryIndex));
+#else
+    m_sock->connectToServer(qEnvironmentVariable("XDG_RUNTIME_DIR", "/tmp") + "/discord-ipc-" + QString::number(m_tryIndex));
+#endif
+}
+
+void DiscordPresence::setApplicationId(const QString& id)
+{
+    const QString clean = id.trimmed();
+    if (clean == m_appId)
+        return;
+    m_appId = clean;
+    m_ready = false;
+    if (m_enabled) {
+        m_tryIndex = 0;
+        connectNow();
+    }
+}
+
+void DiscordPresence::setEnabled(bool on)
+{
+    if (on == m_enabled)
+        return;
+    m_enabled = on;
+    if (on) {
+        m_tryIndex = 0;
+        connectNow();
+        m_retry->start();
+    } else {
+        m_retry->stop();
+        if (m_ready)
+            sendActivity(true);  // quita la presencia
+        m_sock->flush();
+        m_sock->abort();
+        m_ready = false;
+    }
+}
+
+void DiscordPresence::setActivity(const QString& details, const QString& state, bool playing)
+{
+    if (details == m_details && state == m_state && playing == m_playing)
+        return;
+    if (playing != m_playing)
+        m_startSec = QDateTime::currentSecsSinceEpoch();  // el reloj de Discord se reinicia al empezar a jugar
+    m_details = details;
+    m_state = state;
+    m_playing = playing;
+    if (m_ready)
+        sendActivity();
+}
+
+void DiscordPresence::sendFrame(int op, const QJsonObject& obj)
+{
+    const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    QByteArray frame;
+    auto le32 = [&frame](quint32 v) {
+        frame.append(char(v & 0xff));
+        frame.append(char((v >> 8) & 0xff));
+        frame.append(char((v >> 16) & 0xff));
+        frame.append(char((v >> 24) & 0xff));
+    };
+    le32(quint32(op));
+    le32(quint32(payload.size()));
+    frame.append(payload);
+    m_sock->write(frame);
+    m_sock->flush();
+}
+
+void DiscordPresence::sendActivity(bool clear)
+{
+    QJsonObject args;
+    args["pid"] = int(QCoreApplication::applicationPid());
+    if (!clear) {
+        QJsonObject act;
+        act["details"] = m_details.size() >= 2 ? m_details : QString("SagiriPrism");
+        if (m_state.size() >= 2)
+            act["state"] = m_state;
+        QJsonObject ts;
+        ts["start"] = double(m_startSec);
+        act["timestamps"] = ts;
+        QJsonObject assets;
+        assets["large_image"] = "logo";  // imagen subida en Rich Presence > Art Assets con el nombre "logo"
+        assets["large_text"] = "SagiriPrism";
+        act["assets"] = assets;
+        args["activity"] = act;
+    }
+    QJsonObject cmd;
+    cmd["cmd"] = "SET_ACTIVITY";
+    cmd["args"] = args;
+    cmd["nonce"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    sendFrame(1, cmd);
+}
+
+void DiscordPresence::readData()
+{
+    m_buf.append(m_sock->readAll());
+    while (m_buf.size() >= 8) {
+        auto rd32 = [this](int off) {
+            return quint32(uchar(m_buf[off])) | (quint32(uchar(m_buf[off + 1])) << 8) | (quint32(uchar(m_buf[off + 2])) << 16) | (quint32(uchar(m_buf[off + 3])) << 24);
+        };
+        const quint32 op = rd32(0), len = rd32(4);
+        if (len > (1u << 20)) {  // paquete absurdo: se reinicia la conexion
+            m_buf.clear();
+            m_sock->abort();
+            return;
+        }
+        if (quint32(m_buf.size()) < 8 + len)
+            return;
+        const QByteArray payload = m_buf.mid(8, int(len));
+        m_buf.remove(0, int(8 + len));
+        if (op == 1) {
+            const QJsonObject o = QJsonDocument::fromJson(payload).object();
+            if (o.value("evt").toString() == "READY") {
+                m_ready = true;
+                m_tryIndex = 0;
+                sendActivity();
+            }
+        } else if (op == 3) {  // ping -> pong
+            QByteArray frame;
+            frame.append(char(4)).append(char(0)).append(char(0)).append(char(0));
+            const quint32 n = quint32(payload.size());
+            frame.append(char(n & 0xff)).append(char((n >> 8) & 0xff)).append(char((n >> 16) & 0xff)).append(char((n >> 24) & 0xff));
+            frame.append(payload);
+            m_sock->write(frame);
+        } else if (op == 2) {
+            m_ready = false;
+            m_sock->abort();
+        }
+    }
+}
+
+// ------------------------------------------------------------ otros juegos de Minecraft (Windows)
+QStringList bedrockDataDirs()
+{
+    QStringList out;
+#ifdef Q_OS_WIN
+    const QString local = QDir::fromNativeSeparators(qEnvironmentVariable("LOCALAPPDATA"));
+    const QString roam = QDir::fromNativeSeparators(qEnvironmentVariable("APPDATA"));
+    const QString uwp = local + "/Packages/Microsoft.MinecraftUWP_8wekyb3d8bbwe/LocalState/games/com.mojang";
+    if (QDir(uwp).exists())
+        out << uwp;
+    const QFileInfoList users = QDir(roam + "/Minecraft Bedrock/Users").entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QFileInfo& fi : users) {
+        const QString d = fi.absoluteFilePath() + "/games/com.mojang";
+        if (QDir(d).exists())
+            out << d;
+    }
+#endif
+    return out;
+}
+
+QList<MinecraftGame> detectMinecraftGames()
+{
+    QList<MinecraftGame> out;
+#ifdef Q_OS_WIN
+    QString bedrockId, dungeonsId;
+    {  // aplicaciones de Windows que se llaman Minecraft (Bedrock, Dungeons...)
+        QProcess ps;
+        ps.start("powershell.exe",
+                 QStringList() << "-NoProfile" << "-NonInteractive" << "-Command"
+                               << "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | Where-Object { $_.Name -like '*Minecraft*' } | ForEach-Object { $_.Name + '|' + $_.AppID }");
+        if (ps.waitForFinished(20000)) {
+            const QStringList lines = QString::fromUtf8(ps.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
+            for (const QString& raw : lines) {
+                const QString line = raw.trimmed();
+                const int bar = line.lastIndexOf('|');
+                if (bar < 0)
+                    continue;
+                const QString name = line.left(bar), appId = line.mid(bar + 1).trimmed();
+                const QString low = (name + " " + appId).toLower();
+                if (low.contains("dungeons") || low.contains("lipstick"))
+                    dungeonsId = appId;
+                else if (low.contains("minecraftuwp") || low.contains("bedrock") || low.contains("for windows"))
+                    bedrockId = appId;
+            }
+        } else {
+            ps.kill();
+        }
+    }
+    if (bedrockId.isEmpty()) {  // plan B: carpetas de datos de Bedrock
+        const QString local = QDir::fromNativeSeparators(qEnvironmentVariable("LOCALAPPDATA"));
+        if (QDir(local + "/Packages/Microsoft.MinecraftUWP_8wekyb3d8bbwe").exists())
+            bedrockId = "Microsoft.MinecraftUWP_8wekyb3d8bbwe!App";
+        else if (!bedrockDataDirs().isEmpty())
+            bedrockId = "uri:minecraft:";
+    }
+    if (dungeonsId.isEmpty()) {  // version de Steam
+        const QString steam = QSettings("HKEY_CURRENT_USER\\Software\\Valve\\Steam", QSettings::NativeFormat).value("SteamPath").toString();
+        if (!steam.isEmpty()) {
+            QStringList libs;
+            libs << steam;
+            QFile vdf(steam + "/steamapps/libraryfolders.vdf");
+            if (vdf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                const QString text = QString::fromUtf8(vdf.readAll());
+                QRegularExpressionMatchIterator it = QRegularExpression("\"path\"\\s+\"([^\"]+)\"").globalMatch(text);
+                while (it.hasNext()) {
+                    QString p = it.next().captured(1);
+                    p.replace("\\\\", "/");
+                    libs << p;
+                }
+            }
+            for (const QString& lib : libs) {
+                if (QFileInfo::exists(lib + "/steamapps/appmanifest_1672970.acf")) {
+                    dungeonsId = "steam://rungameid/1672970";
+                    break;
+                }
+            }
+        }
+    }
+    if (!bedrockId.isEmpty())
+        out.append(MinecraftGame{ "bedrock", QObject::tr("Minecraft Bedrock"), bedrockId });
+    if (!dungeonsId.isEmpty())
+        out.append(MinecraftGame{ "dungeons", QObject::tr("Minecraft Dungeons"), dungeonsId });
+#endif
+    return out;
+}
+
+void launchMinecraftGame(const MinecraftGame& g)
+{
+    if (g.launch.startsWith("steam://"))
+        QDesktopServices::openUrl(QUrl(g.launch));
+    else if (g.launch.startsWith("uri:"))
+        QDesktopServices::openUrl(QUrl(g.launch.mid(4)));
+    else {
+#ifdef Q_OS_WIN
+        QProcess::startDetached("explorer.exe", QStringList() << ("shell:AppsFolder\\" + g.launch));
+#endif
+    }
 }
 
 }  // namespace Sagiri
