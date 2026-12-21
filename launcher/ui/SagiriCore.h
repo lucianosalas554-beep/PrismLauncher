@@ -391,6 +391,7 @@ class DiscordPresence : public QObject {
     void setApplicationId(const QString& id);
     void setEnabled(bool on);
     void setActivity(const QString& details, const QString& state, bool playing);
+    QString statusText() const { return m_status.isEmpty() ? QObject::tr("Sin conexion") : m_status; }
 
    private:
     void connectNow();
@@ -399,7 +400,7 @@ class DiscordPresence : public QObject {
     void readData();
     QLocalSocket* m_sock = nullptr;
     QTimer* m_retry = nullptr;
-    QString m_appId, m_details, m_state;
+    QString m_appId, m_details, m_state, m_status;
     QByteArray m_buf;
     qint64 m_startSec = 0;
     int m_tryIndex = 0;

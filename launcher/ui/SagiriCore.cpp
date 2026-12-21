@@ -158,6 +158,18 @@ static Theme preset(const QString& id)
 
 Theme Config::theme() const
 {
+    if (themeId() == "black") {  // tema negro total con el azul de siempre
+        Theme b = presetOf("modern");
+        b.name = "Negro total";
+        b.bg = QColor("#000000");
+        b.panel = QColor("#0a0b10");
+        b.panel2 = QColor("#14161f");
+        b.text = QColor("#f2f5ff");
+        b.muted = QColor("#8b93a7");
+        b.accent = QColor("#3b82f6");
+        b.onAccent = QColor("#ffffff");
+        return b;
+    }
     const QString id = themeId();
     if (id != "custom")
         return preset(id);
@@ -2188,12 +2200,18 @@ DiscordPresence::DiscordPresence(QObject* parent) : QObject(parent)
         sendFrame(0, hs);
     });
     connect(m_sock, &QLocalSocket::readyRead, this, [this]() { readData(); });
-    connect(m_sock, &QLocalSocket::disconnected, this, [this]() { m_ready = false; });
+    connect(m_sock, &QLocalSocket::disconnected, this, [this]() {
+        m_ready = false;
+        if (m_enabled)
+            m_status = QObject::tr("Desconectado (revisa el ID de aplicacion o que Discord este abierto)");
+    });
     connect(m_sock, &QLocalSocket::errorOccurred, this, [this](QLocalSocket::LocalSocketError) {
         m_ready = false;
         if (m_enabled && m_tryIndex < 9) {  // Discord usa discord-ipc-0 ... discord-ipc-9
             ++m_tryIndex;
             QTimer::singleShot(0, this, [this]() { connectNow(); });
+        } else if (m_enabled) {
+            m_status = QObject::tr("No encontre Discord abierto (se vuelve a intentar solo)");
         }
     });
     m_startSec = QDateTime::currentSecsSinceEpoch();
@@ -2205,6 +2223,7 @@ void DiscordPresence::connectNow()
         return;
     m_sock->abort();
     m_buf.clear();
+    m_status = QObject::tr("Buscando Discord abierto...");
 #ifdef Q_OS_WIN
     m_sock->connectToServer("discord-ipc-" + QString::number(m_tryIndex));
 #else
@@ -2236,6 +2255,7 @@ void DiscordPresence::setEnabled(bool on)
         m_retry->start();
     } else {
         m_retry->stop();
+        m_status = QObject::tr("Desactivado");
         if (m_ready)
             sendActivity(true);  // quita la presencia
         m_sock->flush();
@@ -2320,6 +2340,7 @@ void DiscordPresence::readData()
             const QJsonObject o = QJsonDocument::fromJson(payload).object();
             if (o.value("evt").toString() == "READY") {
                 m_ready = true;
+                m_status = QObject::tr("Conectado a Discord");
                 m_tryIndex = 0;
                 sendActivity();
             }

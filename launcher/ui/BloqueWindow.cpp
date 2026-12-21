@@ -1275,6 +1275,15 @@ QWidget* BloqueWindow::makeSettings()
     abl->addWidget(dcOn);
     abl->addWidget(dcId);
     abl->addWidget(dcInfo);
+    auto* dcStatus = new QLabel(ab);
+    dcStatus->setStyleSheet("color:#9aa7c7;");
+    abl->addWidget(dcStatus);
+    auto* dcTimer = new QTimer(dcStatus);
+    dcTimer->setInterval(1000);
+    connect(dcTimer, &QTimer::timeout, dcStatus, [this, dcStatus]() {
+        dcStatus->setText(tr("Estado de Discord: %1").arg(m_discord ? m_discord->statusText() : tr("no disponible")));
+    });
+    dcTimer->start();
     abl->addWidget(action(ab, tr("Crear acceso directo en el escritorio"), false, [this]() {
         toast(Sagiri::createDesktopShortcut() ? tr("Acceso directo creado en el escritorio.") : tr("No se pudo crear el acceso directo."));
     }, "plus"));
@@ -1331,6 +1340,7 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     logoIcon->setPixmap(Sagiri::appIcon().pixmap(26, 26));
     m_logo = new QLabel("SagiriPrism", top);
     m_logo->setStyleSheet("font-size:18px;font-weight:800;padding:0;");
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 6 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
     m_logo->setToolTip(tr("SagiriPrism - Actualizacion 5 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
     th->addWidget(logoIcon);
     th->addWidget(m_logo);
