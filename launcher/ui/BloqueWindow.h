@@ -91,6 +91,13 @@ class BloqueWindow : public QMainWindow {
     void duplicateInstance(const QString& id);
     void repairInstance(const QString& id);
     void stopRunning();
+    void openWorlds(const QString& id);
+    void openLogs(const QString& id);
+    void joinWorld(const QString& instId, const QString& folder);
+    void addHomeSection();
+    void addLibraryFilters();
+    void applyLibraryFilters();
+    bool libraryMatches(const QString& instId) const;
     void detectGames();
     void addGameCards();
     void loadInstalled(const QString& instId, const std::function<void()>& done);
@@ -139,6 +146,9 @@ class BloqueWindow : public QMainWindow {
     QPushButton* m_stopBtn = nullptr;
     QString m_runningKey;
     bool m_hideInstalled = false;
+    QString m_fLoader;
+    QString m_fVersion;
+    int m_fModpack = 0;
     QList<QVariantMap> m_games;
     QHash<QString, QSet<QString>> m_installed;
     QTimer m_blurPersist;

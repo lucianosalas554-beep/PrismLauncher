@@ -210,6 +210,11 @@ InstancePage::InstancePage(QWidget* parent) : QWidget(parent)
         QAction* rename = menu.addAction(Sagiri::icon("edit", Qt::white, 18), tr("Renombrar"));
         QAction* dup = menu.addAction(Sagiri::icon("plus", Qt::white, 18), tr("Duplicar"));
         QAction* repair = menu.addAction(Sagiri::icon("refresh", Qt::white, 18), tr("Reparar archivos del juego"));
+        menu.addSeparator();
+        QAction* worldsAct = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Mundos"));
+        QAction* logsAct = menu.addAction(Sagiri::icon("news", Qt::white, 18), tr("Registro del juego"));
+        QAction* selectAct = menu.addAction(Sagiri::icon("check", Qt::white, 18), tr("Seleccionar varios archivos"));
+        menu.addSeparator();
         QAction* openDir = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Abrir carpeta"));
         QAction* icon = menu.addAction(Sagiri::icon("image", Qt::white, 18), tr("Cambiar icono"));
         menu.addSeparator();
@@ -225,6 +230,13 @@ InstancePage::InstancePage(QWidget* parent) : QWidget(parent)
             emit duplicateRequested(m_id);
         } else if (chosen == repair) {
             emit repairRequested(m_id);
+        } else if (chosen == worldsAct) {
+            emit worldsRequested(m_id);
+        } else if (chosen == logsAct) {
+            emit logsRequested(m_id);
+        } else if (chosen == selectAct) {
+            if (m_selToggle)
+                m_selToggle->click();
         } else if (chosen == openDir) {
             if (auto* inst = APPLICATION->instances()->getInstanceById(m_id))
                 QDesktopServices::openUrl(QUrl::fromLocalFile(inst->instanceRoot()));
@@ -495,6 +507,7 @@ void InstancePage::reloadContent()
     loadEmbedded();
     markUpdates();
     addLocationButtons();
+    addExtras();
 }
 
 void InstancePage::applyFilter()
@@ -3707,4 +3720,134 @@ void InstancePage::addLocationButtons()
         });
         hl->insertWidget(qMax(0, int(hl->count()) - 2), b);
     }
+}
+
+// ------------------------------------------------------------------ botones extra de la instancia y seleccion multiple
+void InstancePage::addExtras()
+{
+    // botones de la cabecera: Mundos, Registro y Seleccionar (si no se encuentra la cabecera, quedan en el menu de tres puntos)
+    if (!m_worldsBtn) {
+        QHBoxLayout* head = nullptr;
+        if (auto* top = layout()) {
+            for (int i = 0; i < top->count() && !head; ++i) {
+                if (auto* hl = qobject_cast<QHBoxLayout*>(top->itemAt(i)->layout())) {
+                    if (hl->indexOf(m_icon) >= 0)
+                        head = hl;
+                }
+            }
+        }
+        m_worldsBtn = Sagiri::makeButton(this, tr("Mundos"), false, [this]() { emit worldsRequested(m_id); }, "folder");
+        m_logsBtn = Sagiri::makeButton(this, tr("Registro"), false, [this]() { emit logsRequested(m_id); }, "news");
+        m_selToggle = Sagiri::makeButton(this, tr("Seleccionar"), false, [this]() {
+            m_selecting = !m_selecting;
+            if (m_selBar)
+                m_selBar->setVisible(m_selecting);
+            for (auto* f : m_frames) {
+                if (auto* cb = f->findChild<QCheckBox*>("rowSelect"))
+                    cb->setVisible(m_selecting);
+            }
+            updateSelCount();
+        }, "check");
+        if (head) {
+            head->addWidget(m_worldsBtn);
+            head->addWidget(m_logsBtn);
+            head->addWidget(m_selToggle);
+        } else {
+            m_worldsBtn->hide();
+            m_logsBtn->hide();
+            m_selToggle->hide();
+        }
+    }
+    // barra de acciones de la seleccion (abajo)
+    if (!m_selBar && layout()) {
+        m_selBar = new Sagiri::GlassFrame(this);
+        m_selBar->setObjectName("card");
+        auto* bl = new QHBoxLayout(m_selBar);
+        bl->setContentsMargins(14, 8, 14, 8);
+        bl->setSpacing(8);
+        m_selCount = new QLabel(m_selBar);
+        bl->addWidget(m_selCount, 1);
+        bl->addWidget(Sagiri::makeButton(m_selBar, tr("Todo"), false, [this]() {
+            for (auto* f : m_frames) {
+                if (auto* cb = f->findChild<QCheckBox*>("rowSelect")) {
+                    if (!f->isHidden())
+                        cb->setChecked(true);
+                }
+            }
+        }));
+        bl->addWidget(Sagiri::makeButton(m_selBar, tr("Activar"), false, [this]() { selectionAction("enable"); }));
+        bl->addWidget(Sagiri::makeButton(m_selBar, tr("Desactivar"), false, [this]() { selectionAction("disable"); }));
+        bl->addWidget(Sagiri::makeButton(m_selBar, tr("Actualizar"), false, [this]() { selectionAction("update"); }));
+        bl->addWidget(Sagiri::makeButton(m_selBar, tr("Borrar"), false, [this]() { selectionAction("delete"); }));
+        bl->addWidget(Sagiri::makeButton(m_selBar, tr("Cerrar"), false, [this]() {
+            if (m_selToggle)
+                m_selToggle->click();
+        }));
+        layout()->addWidget(m_selBar);
+        m_selBar->setVisible(m_selecting);
+    }
+    // casilla en cada archivo
+    for (auto* f : m_frames) {
+        if (f->findChild<QCheckBox*>("rowSelect"))
+            continue;
+        auto* hl = qobject_cast<QHBoxLayout*>(f->layout());
+        if (!hl || f->property("path").toString().isEmpty())
+            continue;
+        auto* cb = new Sagiri::UiCheckBox(QString(), f);
+        cb->setObjectName("rowSelect");
+        cb->setVisible(m_selecting);
+        connect(cb, &QCheckBox::toggled, this, [this]() { updateSelCount(); });
+        hl->insertWidget(0, cb);
+    }
+    updateSelCount();
+}
+
+QStringList InstancePage::selectedPaths() const
+{
+    QStringList out;
+    for (auto* f : m_frames) {
+        auto* cb = f->findChild<QCheckBox*>("rowSelect");
+        if (cb && cb->isChecked())
+            out << f->property("path").toString();
+    }
+    return out;
+}
+
+void InstancePage::updateSelCount()
+{
+    if (m_selCount)
+        m_selCount->setText(tr("%1 seleccionados").arg(selectedPaths().size()));
+}
+
+void InstancePage::selectionAction(const QString& what)
+{
+    const QStringList paths = selectedPaths();
+    if (paths.isEmpty()) {
+        if (m_selCount)
+            m_selCount->setText(tr("Marca primero algunos archivos."));
+        return;
+    }
+    if (what == "delete") {
+        if (QMessageBox::question(this, tr("Borrar"), tr("Se moveran %1 archivos a la papelera. ¿Seguir?").arg(paths.size())) != QMessageBox::Yes)
+            return;
+        for (const QString& p : paths) {
+            if (!QFile::moveToTrash(p))
+                QFile::remove(p);
+        }
+    } else if (what == "disable") {  // solo los mods se pueden desactivar (se les agrega .disabled)
+        for (const QString& p : paths) {
+            if (p.endsWith(".jar", Qt::CaseInsensitive))
+                QFile::rename(p, p + ".disabled");
+        }
+    } else if (what == "enable") {
+        for (const QString& p : paths) {
+            if (p.endsWith(".disabled", Qt::CaseInsensitive))
+                QFile::rename(p, p.left(p.size() - 9));
+        }
+    } else if (what == "update") {
+        for (const QString& p : paths)
+            updateOne(p);
+        return;  // updateOne recarga la lista cuando termina
+    }
+    setInstance(m_id);  // recarga la lista
 }

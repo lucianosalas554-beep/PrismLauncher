@@ -6,6 +6,19 @@
 #include <QApplication>
 #include <QDialog>
 #include <QGuiApplication>
+#include "LaunchMode.h"
+#include "minecraft/launch/MinecraftTarget.h"
+#include "minecraft/World.h"
+#include <QPointer>
+#include <QScrollBar>
+#include <QDirIterator>
+#include <QVersionNumber>
+#include <QTextEdit>
+#include <QPlainTextEdit>
+#include <QClipboard>
+#include <QNetworkRequest>
+#include <QNetworkReply>
+#include <QNetworkAccessManager>
 #include <QRegularExpression>
 #include "SagiriGameIcons.h"
 #include "archive/ArchiveReader.h"
@@ -1266,7 +1279,7 @@ QWidget* BloqueWindow::makeSettings()
     auto* abl = new QVBoxLayout(ab);
     abl->setAlignment(Qt::AlignTop);
     abl->addWidget(new QLabel(tr("<h3>SagiriPrism</h3><p>Hecho sobre Prism Launcher (GPL-3.0). Uso personal.</p>")));
-    auto* verLabel = new QLabel(tr("<b>Version de SagiriPrism:</b> Actualizacion 7<br><span style='color:#9aa7c7'>Compilado el %1 a las %2</span>")
+    auto* verLabel = new QLabel(tr("<b>Version de SagiriPrism:</b> Actualizacion 8<br><span style='color:#9aa7c7'>Compilado el %1 a las %2</span>")
                                     .arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)),
                                 ab);
     verLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -1359,8 +1372,9 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     logoIcon->setPixmap(Sagiri::appIcon().pixmap(26, 26));
     m_logo = new QLabel("SagiriPrism", top);
     m_logo->setStyleSheet("font-size:18px;font-weight:800;padding:0;");
-    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 7 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
-    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 7 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 8 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 8 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 8 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
     th->addWidget(logoIcon);
     th->addWidget(m_logo);
     th->addSpacing(8);
@@ -1535,6 +1549,8 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     connect(m_instPage, &InstancePage::renameRequested, this, [this](const QString& id) { renameInstance(id); });
     connect(m_instPage, &InstancePage::duplicateRequested, this, [this](const QString& id) { duplicateInstance(id); });
     connect(m_instPage, &InstancePage::repairRequested, this, [this](const QString& id) { repairInstance(id); });
+    connect(m_instPage, &InstancePage::worldsRequested, this, [this](const QString& id) { openWorlds(id); });
+    connect(m_instPage, &InstancePage::logsRequested, this, [this](const QString& id) { openLogs(id); });
     connect(m_instPage, &InstancePage::toast, this, [this](const QString& t) { toast(t); });
     connect(m_skins, &SkinsPage::toast, this, [this](const QString& t) { toast(t); });
     connect(APPLICATION->instances(), &InstanceList::instancesChanged, this, [this]() { refresh(); });
@@ -2047,6 +2063,8 @@ void BloqueWindow::rebuildLibrary()
                 QAction* rename = menu.addAction(Sagiri::icon("edit", Qt::white, 18), tr("Renombrar"));
                 QAction* dup = menu.addAction(Sagiri::icon("plus", Qt::white, 18), tr("Duplicar"));
                 QAction* repair = menu.addAction(Sagiri::icon("refresh", Qt::white, 18), tr("Reparar"));
+                QAction* worldsAct = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Mundos"));
+                QAction* logsAct = menu.addAction(Sagiri::icon("news", Qt::white, 18), tr("Registro del juego"));
                 QAction* open = menu.addAction(Sagiri::icon("box", Qt::white, 18), tr("Abrir instancia"));
                 QAction* folder = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Abrir carpeta"));
                 QAction* icon = menu.addAction(Sagiri::icon("image", Qt::white, 18), tr("Cambiar icono"));
@@ -2062,6 +2080,10 @@ void BloqueWindow::rebuildLibrary()
                     duplicateInstance(id);
                 else if (chosen == repair)
                     repairInstance(id);
+                else if (chosen == worldsAct)
+                    openWorlds(id);
+                else if (chosen == logsAct)
+                    openLogs(id);
                 else if (chosen == open)
                     openInstance(id);
                 else if (chosen == folder)
@@ -2078,6 +2100,8 @@ void BloqueWindow::rebuildLibrary()
         m_libLayout->addWidget(gw);
     }
     addGameCards();
+    addLibraryFilters();
+    addHomeSection();
     m_libLayout->addStretch(1);
 }
 
@@ -3335,4 +3359,708 @@ void BloqueWindow::repairInstance(const QString& id)
         t->start();
     };
     (*step)(0);
+}
+
+// ------------------------------------------------------------------ mundos, registro del juego, filtros e inicio
+namespace {
+
+QString loaderOfInstance(MinecraftInstance* inst)
+{
+    auto* pp = inst ? inst->getPackProfile() : nullptr;
+    if (!pp)
+        return "vanilla";
+    if (!pp->getComponentVersion("net.fabricmc.fabric-loader").isEmpty())
+        return "fabric";
+    if (!pp->getComponentVersion("org.quiltmc.quilt-loader").isEmpty())
+        return "quilt";
+    if (!pp->getComponentVersion("net.neoforged").isEmpty())
+        return "neoforge";
+    if (!pp->getComponentVersion("net.minecraftforge").isEmpty())
+        return "forge";
+    return "vanilla";
+}
+
+QString mcVersionOfInstance(MinecraftInstance* inst)
+{
+    auto* pp = inst ? inst->getPackProfile() : nullptr;
+    return pp ? pp->getComponentVersion("net.minecraft") : QString();
+}
+
+QString agoText(qint64 ms)
+{
+    if (ms <= 0)
+        return QObject::tr("nunca");
+    const qint64 s = (QDateTime::currentMSecsSinceEpoch() - ms) / 1000;
+    if (s < 90)
+        return QObject::tr("hace un momento");
+    if (s < 3600)
+        return QObject::tr("hace %1 min").arg(s / 60);
+    if (s < 86400)
+        return QObject::tr("hace %1 h").arg(s / 3600);
+    return QObject::tr("hace %1 dias").arg(s / 86400);
+}
+
+qint64 folderBytes(const QString& dir)
+{
+    qint64 total = 0;
+    QDirIterator it(dir, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        total += it.fileInfo().size();
+    }
+    return total;
+}
+
+QString sizeText(qint64 b)
+{
+    if (b < 1024 * 1024)
+        return QString("%1 KB").arg(b / 1024);
+    if (b < qint64(1024) * 1024 * 1024)
+        return QString("%1 MB").arg(b / (1024 * 1024));
+    return QString::number(double(b) / (1024.0 * 1024.0 * 1024.0), 'f', 1) + " GB";
+}
+
+// ---- Mundos de una instancia: entrar, renombrar, copia de seguridad, carpeta y borrar
+class WorldsDialog : public QDialog {
+   public:
+    WorldsDialog(const QString& instId, QWidget* parent, std::function<void(const QString&, const QString&)> join)
+        : QDialog(parent), m_instId(instId), m_join(std::move(join))
+    {
+        auto* inst = APPLICATION->instances()->getInstanceById(instId);
+        m_saves = inst ? QDir(inst->gameRoot()).filePath("saves") : QString();
+        m_backups = inst ? QDir(inst->instanceRoot()).filePath("backups") : QString();
+        setWindowTitle(QObject::tr("Mundos de %1").arg(inst ? inst->name() : QString()));
+        resize(760, 560);
+        auto* root = new QVBoxLayout(this);
+        root->setContentsMargins(18, 16, 18, 14);
+        root->setSpacing(10);
+        auto* top = new QHBoxLayout();
+        auto* title = new QLabel(QObject::tr("<h2>Mundos</h2>"), this);
+        top->addWidget(title, 1);
+        top->addWidget(Sagiri::makeButton(this, QObject::tr("Abrir copias de seguridad"), false, [this]() {
+            QDir().mkpath(m_backups);
+            QDesktopServices::openUrl(QUrl::fromLocalFile(m_backups));
+        }, "folder"));
+        top->addWidget(Sagiri::makeButton(this, QObject::tr("Cerrar"), false, [this]() { accept(); }));
+        root->addLayout(top);
+        m_status = new QLabel(this);
+        m_status->setStyleSheet("color:#9aa7c7;");
+        root->addWidget(m_status);
+        auto* scroll = new QScrollArea(this);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        auto* host = new QWidget();
+        m_list = new QVBoxLayout(host);
+        m_list->setContentsMargins(0, 0, 4, 0);
+        m_list->setSpacing(8);
+        scroll->setWidget(host);
+        root->addWidget(scroll, 1);
+        for (auto* b : findChildren<QPushButton*>()) {
+            b->setAutoDefault(false);
+            b->setDefault(false);
+        }
+        rebuild();
+    }
+
+   private:
+    void rebuild()
+    {
+        Sagiri::clearLayout(m_list);
+        const QFileInfoList dirs = QDir(m_saves).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
+        QList<QPair<QString, QPointer<QLabel>>> sizeLabels;
+        int shown = 0;
+        for (const QFileInfo& fi : dirs) {
+            if (!QFileInfo::exists(QDir(fi.absoluteFilePath()).filePath("level.dat")))
+                continue;
+            World w(fi);
+            w.loadMetadata();
+            const QString folder = fi.fileName();
+            const QString name = w.name().isEmpty() ? folder : w.name();
+            auto* f = new Sagiri::GlassFrame();
+            f->setObjectName("card");
+            auto* h = new QHBoxLayout(f);
+            h->setContentsMargins(12, 10, 12, 10);
+            h->setSpacing(12);
+            auto* ic = new QLabel(f);
+            ic->setFixedSize(64, 64);
+            ic->setAlignment(Qt::AlignCenter);
+            ic->setStyleSheet("background:rgba(255,255,255,0.07);border-radius:10px;");
+            const QPixmap pm(w.iconFile());
+            if (!w.iconFile().isEmpty() && !pm.isNull())
+                ic->setPixmap(Sagiri::roundedPixmap(pm, 64, 64, 10));
+            else
+                ic->setPixmap(Sagiri::icon("box", QColor(255, 255, 255, 150), 28).pixmap(28, 28));
+            h->addWidget(ic);
+            auto* col = new QVBoxLayout();
+            col->setSpacing(3);
+            auto* nl = new QLabel(QString("<b>%1</b>").arg(name.toHtmlEscaped()), f);
+            col->addWidget(nl);
+            auto* sub = new QLabel(f);
+            sub->setStyleSheet("color:#9aa7c7;");
+            sub->setText(QObject::tr("Carpeta: %1  ·  Jugado: %2").arg(folder.toHtmlEscaped(), w.lastPlayed().isValid() ? w.lastPlayed().toString("dd/MM/yyyy HH:mm") : QObject::tr("nunca")));
+            col->addWidget(sub);
+            auto* sz = new QLabel(QObject::tr("Calculando tamano..."), f);
+            sz->setStyleSheet("color:#9aa7c7;");
+            col->addWidget(sz);
+            sizeLabels.append(qMakePair(fi.absoluteFilePath(), QPointer<QLabel>(sz)));
+            h->addLayout(col, 1);
+            auto* btns = new QVBoxLayout();
+            btns->setSpacing(4);
+            auto* row1 = new QHBoxLayout();
+            row1->addWidget(Sagiri::makeButton(f, QObject::tr("Jugar"), true, [this, folder]() {
+                if (m_join)
+                    m_join(m_instId, folder);
+                accept();
+            }, "play"));
+            row1->addWidget(Sagiri::makeButton(f, QObject::tr("Renombrar"), false, [this, fi]() {
+                bool ok = false;
+                World cur(fi);
+                cur.loadMetadata();
+                const QString nn = QInputDialog::getText(this, QObject::tr("Renombrar mundo"), QObject::tr("Nombre nuevo:"), QLineEdit::Normal, cur.name(), &ok).trimmed();
+                if (!ok || nn.isEmpty())
+                    return;
+                if (!cur.rename(nn))
+                    QMessageBox::warning(this, QObject::tr("Renombrar"), QObject::tr("No pude cambiar el nombre del mundo."));
+                rebuild();
+            }));
+            btns->addLayout(row1);
+            auto* row2 = new QHBoxLayout();
+            row2->addWidget(Sagiri::makeButton(f, QObject::tr("Copia"), false, [this, fi, folder]() { backup(fi.absoluteFilePath(), folder); }));
+            row2->addWidget(Sagiri::makeButton(f, QObject::tr("Carpeta"), false, [fi]() { QDesktopServices::openUrl(QUrl::fromLocalFile(fi.absoluteFilePath())); }));
+            row2->addWidget(Sagiri::makeButton(f, QObject::tr("Borrar"), false, [this, fi, name]() {
+                if (QMessageBox::question(this, QObject::tr("Borrar mundo"), QObject::tr("¿Borrar el mundo \"%1\"? Se movera a la papelera.").arg(name)) != QMessageBox::Yes)
+                    return;
+                World cur(fi);
+                if (!cur.destroy())
+                    QMessageBox::warning(this, QObject::tr("Borrar"), QObject::tr("No pude borrar el mundo."));
+                rebuild();
+            }));
+            btns->addLayout(row2);
+            h->addLayout(btns);
+            m_list->addWidget(f);
+            ++shown;
+        }
+        if (shown == 0) {
+            auto* none = new QLabel(QObject::tr("Esta instancia todavia no tiene mundos."));
+            none->setStyleSheet("color:#9aa7c7;");
+            m_list->addWidget(none);
+        }
+        m_list->addStretch(1);
+        for (auto* b : findChildren<QPushButton*>()) {
+            b->setAutoDefault(false);
+            b->setDefault(false);
+        }
+        // los tamanos se calculan aparte para no trabar la ventana
+        auto* watcher = new QFutureWatcher<QList<qint64>>(this);
+        connect(watcher, &QFutureWatcher<QList<qint64>>::finished, this, [watcher, sizeLabels]() {
+            const QList<qint64> sizes = watcher->result();
+            watcher->deleteLater();
+            for (int i = 0; i < sizeLabels.size() && i < sizes.size(); ++i) {
+                if (sizeLabels.at(i).second)
+                    sizeLabels.at(i).second->setText(QObject::tr("Tamano: %1").arg(sizeText(sizes.at(i))));
+            }
+        });
+        QStringList paths;
+        for (const auto& p : sizeLabels)
+            paths << p.first;
+        watcher->setFuture(QtConcurrent::run([paths]() {
+            QList<qint64> out;
+            for (const QString& p : paths)
+                out << folderBytes(p);
+            return out;
+        }));
+    }
+
+    void backup(const QString& src, const QString& folder)
+    {
+        QDir().mkpath(m_backups);
+        const QString dst = QDir(m_backups).filePath(folder + "-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss"));
+        m_status->setText(QObject::tr("Copiando \"%1\"...").arg(folder));
+        auto* watcher = new QFutureWatcher<bool>(this);
+        connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, dst]() {
+            const bool ok = watcher->result();
+            watcher->deleteLater();
+            m_status->setText(ok ? QObject::tr("Copia de seguridad guardada en: %1").arg(QDir::toNativeSeparators(dst)) : QObject::tr("No pude hacer la copia de seguridad."));
+        });
+        watcher->setFuture(QtConcurrent::run([src, dst]() { return copyInstanceTree(src, dst); }));
+    }
+
+    QString m_instId, m_saves, m_backups;
+    std::function<void(const QString&, const QString&)> m_join;
+    QVBoxLayout* m_list = nullptr;
+    QLabel* m_status = nullptr;
+};
+
+// ---- Registro del juego en vivo (latest.log) con filtros
+class LogDialog : public QDialog {
+   public:
+    LogDialog(const QString& logPath, const QString& name, QWidget* parent) : QDialog(parent), m_path(logPath)
+    {
+        setWindowTitle(QObject::tr("Registro de %1").arg(name));
+        resize(980, 640);
+        auto* root = new QVBoxLayout(this);
+        root->setContentsMargins(16, 14, 16, 12);
+        root->setSpacing(8);
+        auto* bar = new QHBoxLayout();
+        bar->setSpacing(10);
+        const struct {
+            const char* text;
+            int level;
+        } levels[] = { { "Info", 0 }, { "Avisos", 1 }, { "Errores", 2 }, { "Debug", 3 } };
+        for (const auto& lv : levels) {
+            auto* cb = new Sagiri::UiCheckBox(QObject::tr(lv.text), this);
+            cb->setChecked(lv.level != 3);
+            const int level = lv.level;
+            m_show[level] = cb->isChecked();
+            connect(cb, &QCheckBox::toggled, this, [this, level](bool on) {
+                m_show[level] = on;
+                render();
+            });
+            bar->addWidget(cb);
+        }
+        m_search = new QLineEdit(this);
+        m_search->setPlaceholderText(QObject::tr("Buscar en el registro..."));
+        connect(m_search, &QLineEdit::textChanged, this, [this]() { render(); });
+        bar->addWidget(m_search, 1);
+        auto* follow = new Sagiri::UiCheckBox(QObject::tr("Seguir"), this);
+        follow->setChecked(true);
+        connect(follow, &QCheckBox::toggled, this, [this](bool on) { m_follow = on; });
+        bar->addWidget(follow);
+        root->addLayout(bar);
+        m_view = new QTextEdit(this);
+        m_view->setReadOnly(true);
+        m_view->setLineWrapMode(QTextEdit::NoWrap);
+        m_view->setStyleSheet("font-family:Consolas,'Courier New',monospace;font-size:12px;");
+        root->addWidget(m_view, 1);
+        auto* foot = new QHBoxLayout();
+        m_status = new QLabel(this);
+        m_status->setStyleSheet("color:#9aa7c7;");
+        m_status->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        foot->addWidget(m_status, 1);
+        foot->addWidget(Sagiri::makeButton(this, QObject::tr("Copiar todo"), false, [this]() {
+            QGuiApplication::clipboard()->setText(m_lines.join("\n"));
+            m_status->setText(QObject::tr("Registro copiado."));
+        }));
+        foot->addWidget(Sagiri::makeButton(this, QObject::tr("Subir a mclo.gs"), false, [this]() { upload(); }));
+        foot->addWidget(Sagiri::makeButton(this, QObject::tr("Abrir archivo"), false, [this]() { QDesktopServices::openUrl(QUrl::fromLocalFile(m_path)); }));
+        root->addLayout(foot);
+        for (auto* b : findChildren<QPushButton*>()) {
+            b->setAutoDefault(false);
+            b->setDefault(false);
+        }
+        auto* timer = new QTimer(this);
+        timer->setInterval(800);
+        connect(timer, &QTimer::timeout, this, [this]() { poll(); });
+        timer->start();
+        poll();
+    }
+
+   private:
+    static int levelOf(const QString& l, int last)
+    {
+        if (l.startsWith('\t') || l.startsWith("at ") || l.startsWith("Caused by") || l.startsWith("... "))
+            return last;  // continuacion de un error: mismo nivel que la linea anterior
+        if (l.contains("/ERROR]") || l.contains("/FATAL]") || l.contains("Exception") || l.contains("[ERROR]"))
+            return 2;
+        if (l.contains("/WARN]") || l.contains("[WARN]"))
+            return 1;
+        if (l.contains("/DEBUG]") || l.contains("/TRACE]"))
+            return 3;
+        return 0;
+    }
+
+    void poll()
+    {
+        QFile f(m_path);
+        if (!f.exists()) {
+            m_status->setText(QObject::tr("Todavia no hay registro: abre el juego una vez."));
+            return;
+        }
+        if (!f.open(QIODevice::ReadOnly))
+            return;
+        if (f.size() < m_pos) {  // el juego se abrio de nuevo: el archivo empezo otra vez
+            m_pos = 0;
+            m_lines.clear();
+            m_lvl.clear();
+            m_rest.clear();
+        }
+        if (f.size() == m_pos)
+            return;
+        f.seek(m_pos);
+        const QByteArray data = f.readAll();
+        m_pos = f.size();
+        QString text = m_rest + QString::fromUtf8(data);
+        QStringList parts = text.split('\n');
+        m_rest = parts.takeLast();  // la ultima linea puede estar incompleta
+        for (QString l : parts) {
+            if (l.endsWith('\r'))
+                l.chop(1);
+            const int lv = levelOf(l, m_lvl.isEmpty() ? 0 : m_lvl.last());
+            m_lines << l;
+            m_lvl << lv;
+        }
+        while (m_lines.size() > 30000) {
+            m_lines.removeFirst();
+            m_lvl.removeFirst();
+        }
+        render();
+    }
+
+    void render()
+    {
+        const QString q = m_search->text().trimmed();
+        QStringList spans;
+        for (int i = m_lines.size() - 1; i >= 0 && spans.size() < 4000; --i) {
+            const int lv = m_lvl.at(i);
+            if (!m_show[lv] || (!q.isEmpty() && !m_lines.at(i).contains(q, Qt::CaseInsensitive)))
+                continue;
+            const char* color = lv == 2 ? "#ff6b6b" : (lv == 1 ? "#ffd166" : (lv == 3 ? "#7b8499" : "#d7dcea"));
+            spans << QString("<span style='color:%1'>%2</span>").arg(QString::fromLatin1(color), m_lines.at(i).toHtmlEscaped());
+        }
+        std::reverse(spans.begin(), spans.end());
+        auto* sb = m_view->verticalScrollBar();
+        const bool atEnd = m_follow || sb->value() >= sb->maximum() - 4;
+        m_view->setHtml("<pre style='margin:0'>" + spans.join("\n") + "</pre>");
+        if (atEnd)
+            sb->setValue(sb->maximum());
+        m_status->setText(QObject::tr("%1 lineas en total, mostrando %2").arg(m_lines.size()).arg(spans.size()));
+    }
+
+    void upload()
+    {
+        if (m_lines.isEmpty())
+            return;
+        if (QMessageBox::question(this, QObject::tr("Subir registro"),
+                                  QObject::tr("Se subira el registro a mclo.gs para compartir un enlace. Puede incluir tu nombre de usuario y rutas. ¿Seguir?")) != QMessageBox::Yes)
+            return;
+        m_status->setText(QObject::tr("Subiendo..."));
+        auto* nam = new QNetworkAccessManager(this);
+        QNetworkRequest req(QUrl("https://api.mclo.gs/1/log"));
+        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
+        QStringList tail = m_lines.mid(qMax(0, int(m_lines.size()) - 20000));
+        const QByteArray body = "content=" + QUrl::toPercentEncoding(tail.join("\n"));
+        auto* reply = nam->post(req, body);
+        connect(reply, &QNetworkReply::finished, this, [this, reply, nam]() {
+            const QJsonObject o = QJsonDocument::fromJson(reply->readAll()).object();
+            reply->deleteLater();
+            nam->deleteLater();
+            if (o.value("success").toBool()) {
+                const QString url = o.value("url").toString();
+                QGuiApplication::clipboard()->setText(url);
+                m_status->setText(QObject::tr("Enlace copiado: %1").arg(url));
+            } else {
+                m_status->setText(QObject::tr("No pude subir el registro."));
+            }
+        });
+    }
+
+    QString m_path, m_rest;
+    qint64 m_pos = 0;
+    QStringList m_lines;
+    QList<int> m_lvl;
+    bool m_show[4] = { true, true, true, false };
+    bool m_follow = true;
+    QLineEdit* m_search = nullptr;
+    QTextEdit* m_view = nullptr;
+    QLabel* m_status = nullptr;
+};
+
+}  // namespace
+
+void BloqueWindow::openWorlds(const QString& id)
+{
+    if (!APPLICATION->instances()->getInstanceById(id))
+        return;
+    WorldsDialog dlg(id, this, [this](const QString& instId, const QString& folder) {
+        QTimer::singleShot(0, this, [this, instId, folder]() { joinWorld(instId, folder); });
+    });
+    dlg.exec();
+}
+
+void BloqueWindow::openLogs(const QString& id)
+{
+    auto* inst = APPLICATION->instances()->getInstanceById(id);
+    if (!inst)
+        return;
+    auto* d = new LogDialog(QDir(inst->gameRoot()).filePath("logs/latest.log"), inst->name(), this);
+    d->setAttribute(Qt::WA_DeleteOnClose);
+    d->show();
+}
+
+// Entrar directo a un mundo (necesita una version de Minecraft que lo permita: 1.20 o mas nueva).
+void BloqueWindow::joinWorld(const QString& instId, const QString& folder)
+{
+    auto* inst = APPLICATION->instances()->getInstanceById(instId);
+    if (!inst)
+        return;
+    if (inst->isRunning()) {
+        toast(tr("Esa instancia ya esta abierta."));
+        return;
+    }
+    auto target = std::make_shared<MinecraftTarget>(MinecraftTarget::parse(folder, true));
+    APPLICATION->launch(inst, LaunchMode::Normal, target);
+    toast(tr("Entrando al mundo \"%1\"...").arg(folder));
+}
+
+bool BloqueWindow::libraryMatches(const QString& instId) const
+{
+    auto* inst = APPLICATION->instances()->getInstanceById(instId);
+    if (!inst)
+        return true;
+    if (!m_fLoader.isEmpty() && loaderOfInstance(inst) != m_fLoader)
+        return false;
+    if (!m_fVersion.isEmpty() && mcVersionOfInstance(inst) != m_fVersion)
+        return false;
+    if (m_fModpack == 1 && !inst->isManagedPack())
+        return false;
+    if (m_fModpack == 2 && inst->isManagedPack())
+        return false;
+    return true;
+}
+
+// Muestra solo las tarjetas que cumplen los filtros y las vuelve a acomodar sin huecos.
+void BloqueWindow::applyLibraryFilters()
+{
+    if (!m_libLayout)
+        return;
+    for (int i = 0; i < m_libLayout->count(); ++i) {
+        QWidget* host = m_libLayout->itemAt(i)->widget();
+        if (!host)
+            continue;
+        auto* g = qobject_cast<QGridLayout*>(host->layout());
+        if (!g)
+            continue;
+        QList<QWidget*> cards;
+        const QList<QWidget*> kids = host->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly);
+        for (QWidget* c : kids) {
+            if (!c->property("instId").toString().isEmpty())
+                cards << c;
+        }
+        if (cards.isEmpty())
+            continue;
+        int cols = host->property("cols").toInt();
+        if (cols <= 0) {
+            cols = qMax(1, g->columnCount());
+            host->setProperty("cols", cols);
+        }
+        for (QWidget* c : cards)
+            g->removeWidget(c);
+        int visible = 0;
+        for (QWidget* c : cards) {
+            const bool ok = libraryMatches(c->property("instId").toString());
+            c->setVisible(ok);
+            if (ok) {
+                g->addWidget(c, visible / cols, visible % cols);
+                ++visible;
+            }
+        }
+        if (i > 0) {  // el titulo del grupo (la etiqueta de arriba) se esconde si no queda nada
+            if (auto* lab = qobject_cast<QLabel*>(m_libLayout->itemAt(i - 1)->widget()))
+                lab->setVisible(visible > 0);
+        }
+    }
+}
+
+void BloqueWindow::addLibraryFilters()
+{
+    if (!m_libLayout)
+        return;
+    auto* il = APPLICATION->instances();
+    if (il->count() < 2) {
+        m_fLoader.clear();
+        m_fVersion.clear();
+        m_fModpack = 0;
+        return;
+    }
+    QSet<QString> versions;
+    for (int i = 0; i < il->count(); ++i) {
+        const QString v = mcVersionOfInstance(il->at(i));
+        if (!v.isEmpty())
+            versions.insert(v);
+    }
+    QStringList vs = versions.values();
+    std::sort(vs.begin(), vs.end(), [](const QString& a, const QString& b) { return QVersionNumber::fromString(a) > QVersionNumber::fromString(b); });
+    auto* bar = new QWidget();
+    auto* h = new QHBoxLayout(bar);
+    h->setContentsMargins(0, 0, 0, 0);
+    h->setSpacing(8);
+    h->addWidget(new QLabel(tr("Filtrar:"), bar));
+    auto* cl = new QComboBox(bar);
+    cl->addItem(tr("Todos los cargadores"), QString());
+    cl->addItem("Vanilla", "vanilla");
+    cl->addItem("Fabric", "fabric");
+    cl->addItem("Quilt", "quilt");
+    cl->addItem("Forge", "forge");
+    cl->addItem("NeoForge", "neoforge");
+    cl->setCurrentIndex(qMax(0, cl->findData(m_fLoader)));
+    auto* cv = new QComboBox(bar);
+    cv->addItem(tr("Todas las versiones"), QString());
+    for (const QString& v : vs)
+        cv->addItem(v, v);
+    cv->setCurrentIndex(qMax(0, cv->findData(m_fVersion)));
+    auto* cm = new QComboBox(bar);
+    cm->addItem(tr("Con y sin modpack"), 0);
+    cm->addItem(tr("Solo modpacks"), 1);
+    cm->addItem(tr("Sin modpack"), 2);
+    cm->setCurrentIndex(qMax(0, cm->findData(m_fModpack)));
+    connect(cl, &QComboBox::activated, this, [this, cl]() {
+        m_fLoader = cl->currentData().toString();
+        applyLibraryFilters();
+    });
+    connect(cv, &QComboBox::activated, this, [this, cv]() {
+        m_fVersion = cv->currentData().toString();
+        applyLibraryFilters();
+    });
+    connect(cm, &QComboBox::activated, this, [this, cm]() {
+        m_fModpack = cm->currentData().toInt();
+        applyLibraryFilters();
+    });
+    h->addWidget(cl);
+    h->addWidget(cv);
+    h->addWidget(cm);
+    h->addWidget(Sagiri::makeButton(bar, tr("Limpiar"), false, [this]() {
+        m_fLoader.clear();
+        m_fVersion.clear();
+        m_fModpack = 0;
+        rebuildLibrary();
+    }));
+    h->addStretch(1);
+    m_libLayout->insertWidget(0, bar);
+    applyLibraryFilters();
+}
+
+// "Volver a jugar": las instancias y los mundos que jugaste hace poco, con boton de jugar.
+void BloqueWindow::addHomeSection()
+{
+    if (!m_libLayout)
+        return;
+    auto& cfg = Sagiri::Config::get();
+    auto* il = APPLICATION->instances();
+    QList<QPair<qint64, QString>> recents;
+    for (int i = 0; i < il->count(); ++i) {
+        const qint64 t = il->at(i)->lastLaunch();
+        if (t > 0)
+            recents.append(qMakePair(t, il->at(i)->id()));
+    }
+    if (recents.isEmpty())
+        return;
+    std::sort(recents.begin(), recents.end(), [](const QPair<qint64, QString>& a, const QPair<qint64, QString>& b) { return a.first > b.first; });
+    auto* box = new QWidget();
+    auto* v = new QVBoxLayout(box);
+    v->setContentsMargins(0, 0, 0, 6);
+    v->setSpacing(8);
+    auto* head = new QHBoxLayout();
+    head->addWidget(new QLabel(tr("<h3>Volver a jugar</h3>"), box), 1);
+    const bool hidden = cfg.value("home_hide", false).toBool();
+    head->addWidget(Sagiri::makeButton(box, hidden ? tr("Mostrar") : tr("Ocultar"), false, [this, hidden]() {
+        Sagiri::Config::get().setValueQuiet("home_hide", !hidden);
+        rebuildLibrary();
+    }));
+    v->addLayout(head);
+    if (!hidden) {
+        auto* row = new QHBoxLayout();
+        row->setSpacing(10);
+        int n = 0;
+        for (const auto& r : recents) {
+            if (n >= 4)
+                break;
+            auto* inst = il->getInstanceById(r.second);
+            if (!inst)
+                continue;
+            auto* c = new Sagiri::GlassFrame(box);
+            c->setObjectName("card");
+            c->setProperty("frameAccent", true);
+            c->setFixedHeight(76);
+            auto* ch = new QHBoxLayout(c);
+            ch->setContentsMargins(10, 8, 10, 8);
+            ch->setSpacing(10);
+            auto* ic = new QLabel(c);
+            ic->setFixedSize(52, 52);
+            ic->setPixmap(Sagiri::roundedPixmap(APPLICATION->icons()->getIcon(inst->iconKey()).pixmap(256, 256), 52, 52, 10));
+            ch->addWidget(ic);
+            auto* col = new QVBoxLayout();
+            col->setSpacing(2);
+            const QFontMetrics fm(c->font());
+            col->addWidget(new QLabel(QString("<b>%1</b>").arg(fm.elidedText(inst->name(), Qt::ElideRight, 130).toHtmlEscaped()), c));
+            auto* ago = new QLabel(agoText(r.first), c);
+            ago->setStyleSheet("color:#9aa7c7;");
+            col->addWidget(ago);
+            ch->addLayout(col, 1);
+            const QString iid = r.second;
+            ch->addWidget(Sagiri::makeButton(c, tr("Jugar"), true, [this, iid]() { launch(iid); }, "play"));
+            row->addWidget(c, 1);
+            ++n;
+        }
+        v->addLayout(row);
+        // mundos recientes de las instancias que mas jugaste
+        struct W {
+            QString inst, folder, name, instName;
+            qint64 t;
+            QString icon;
+        };
+        QList<W> worlds;
+        for (int k = 0; k < recents.size() && k < 3; ++k) {
+            auto* inst = il->getInstanceById(recents.at(k).second);
+            if (!inst)
+                continue;
+            const QFileInfoList dirs = QDir(QDir(inst->gameRoot()).filePath("saves")).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+            for (const QFileInfo& fi : dirs) {
+                const QFileInfo lvl(QDir(fi.absoluteFilePath()).filePath("level.dat"));
+                if (!lvl.exists())
+                    continue;
+                W w;
+                w.inst = inst->id();
+                w.instName = inst->name();
+                w.folder = fi.fileName();
+                w.t = lvl.lastModified().toMSecsSinceEpoch();
+                const QString ico = QDir(fi.absoluteFilePath()).filePath("icon.png");
+                w.icon = QFileInfo::exists(ico) ? ico : QString();
+                worlds.append(w);
+            }
+        }
+        std::sort(worlds.begin(), worlds.end(), [](const W& a, const W& b) { return a.t > b.t; });
+        if (!worlds.isEmpty()) {
+            auto* wrow = new QHBoxLayout();
+            wrow->setSpacing(10);
+            int wn = 0;
+            for (const W& w : worlds) {
+                if (wn >= 4)
+                    break;
+                auto* c = new Sagiri::GlassFrame(box);
+                c->setObjectName("card");
+                c->setFixedHeight(76);
+                auto* ch = new QHBoxLayout(c);
+                ch->setContentsMargins(10, 8, 10, 8);
+                ch->setSpacing(10);
+                auto* ic = new QLabel(c);
+                ic->setFixedSize(52, 52);
+                ic->setAlignment(Qt::AlignCenter);
+                ic->setStyleSheet("background:rgba(255,255,255,0.07);border-radius:10px;");
+                const QPixmap pm(w.icon);
+                if (!w.icon.isEmpty() && !pm.isNull())
+                    ic->setPixmap(Sagiri::roundedPixmap(pm, 52, 52, 10));
+                else
+                    ic->setPixmap(Sagiri::icon("box", QColor(255, 255, 255, 150), 24).pixmap(24, 24));
+                ch->addWidget(ic);
+                auto* col = new QVBoxLayout();
+                col->setSpacing(2);
+                const QFontMetrics fm(c->font());
+                col->addWidget(new QLabel(QString("<b>%1</b>").arg(fm.elidedText(w.folder, Qt::ElideRight, 130).toHtmlEscaped()), c));
+                auto* sub = new QLabel(fm.elidedText(w.instName + " · " + agoText(w.t), Qt::ElideRight, 150), c);
+                sub->setStyleSheet("color:#9aa7c7;");
+                col->addWidget(sub);
+                ch->addLayout(col, 1);
+                const QString iid = w.inst, fol = w.folder;
+                ch->addWidget(Sagiri::makeButton(c, tr("Jugar"), false, [this, iid, fol]() { joinWorld(iid, fol); }));
+                wrow->addWidget(c, 1);
+                ++wn;
+            }
+            while (wn < 4) {  // relleno para que las tarjetas mantengan el mismo ancho
+                wrow->addStretch(1);
+                ++wn;
+            }
+            v->addLayout(wrow);
+        }
+    }
+    m_libLayout->insertWidget(0, box);
 }

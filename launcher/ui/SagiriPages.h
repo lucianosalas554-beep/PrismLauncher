@@ -61,6 +61,8 @@ class InstancePage : public QWidget {
     void renameRequested(const QString& id);
     void duplicateRequested(const QString& id);
     void repairRequested(const QString& id);
+    void worldsRequested(const QString& id);
+    void logsRequested(const QString& id);
     void iconRequested(const QString& id);
     void deleteRequested(const QString& id);
     void toast(const QString& text);
@@ -75,6 +77,16 @@ class InstancePage : public QWidget {
     void updateAll();
     void markUpdates();
     void addLocationButtons();
+    void addExtras();
+    void updateSelCount();
+    QStringList selectedPaths() const;
+    void selectionAction(const QString& what);
+    bool m_selecting = false;
+    QWidget* m_selBar = nullptr;
+    QLabel* m_selCount = nullptr;
+    QPushButton* m_selToggle = nullptr;
+    QPushButton* m_worldsBtn = nullptr;
+    QPushButton* m_logsBtn = nullptr;
     void addRow(const QString& path, const QString& kind);
     void applyFilter();
     void lookupHashes();
