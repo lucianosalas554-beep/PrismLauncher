@@ -33,6 +33,7 @@
 #include <QResizeEvent>
 #include <QDialog>
 #include <QInputDialog>
+#include <QProcess>
 #include "SagiriGameIcons.h"
 #include <vector>
 #include <cmath>
@@ -207,6 +208,8 @@ InstancePage::InstancePage(QWidget* parent) : QWidget(parent)
     connect(more, &QPushButton::clicked, this, [this, more]() {
         Sagiri::CardMenu menu(this);
         QAction* rename = menu.addAction(Sagiri::icon("edit", Qt::white, 18), tr("Renombrar"));
+        QAction* dup = menu.addAction(Sagiri::icon("plus", Qt::white, 18), tr("Duplicar"));
+        QAction* repair = menu.addAction(Sagiri::icon("refresh", Qt::white, 18), tr("Reparar archivos del juego"));
         QAction* openDir = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Abrir carpeta"));
         QAction* icon = menu.addAction(Sagiri::icon("image", Qt::white, 18), tr("Cambiar icono"));
         menu.addSeparator();
@@ -218,6 +221,10 @@ InstancePage::InstancePage(QWidget* parent) : QWidget(parent)
         QAction* chosen = menu.exec(more->mapToGlobal(QPoint(0, more->height())));
         if (chosen == rename) {
             emit renameRequested(m_id);
+        } else if (chosen == dup) {
+            emit duplicateRequested(m_id);
+        } else if (chosen == repair) {
+            emit repairRequested(m_id);
         } else if (chosen == openDir) {
             if (auto* inst = APPLICATION->instances()->getInstanceById(m_id))
                 QDesktopServices::openUrl(QUrl::fromLocalFile(inst->instanceRoot()));
@@ -487,6 +494,7 @@ void InstancePage::reloadContent()
     lookupHashes();
     loadEmbedded();
     markUpdates();
+    addLocationButtons();
 }
 
 void InstancePage::applyFilter()
@@ -1258,6 +1266,102 @@ SkinsPage::SkinsPage(QWidget* parent) : QWidget(parent)
     bv->setContentsMargins(0, 0, 0, 0);
     bv->setSpacing(14);
     bv->addWidget(m_gridHost);
+    auto* defTitle = new QLabel(tr("<h2>Skins predeterminadas</h2>"), both);
+    bv->addWidget(defTitle);
+    auto* defHost = new QWidget(both);
+    auto* defRow = new QHBoxLayout(defHost);
+    defRow->setContentsMargins(0, 0, 0, 0);
+    defRow->setSpacing(14);
+    const struct {
+        const char* label;
+        const char* player;
+        bool slim;
+    } kDefaults[] = { { "Steve", "MHF_Steve", false }, { "Alex", "MHF_Alex", true } };
+    for (const auto& dflt : kDefaults) {
+        auto* dc = new Sagiri::GlassFrame(defHost);
+        dc->setObjectName("card");
+        dc->setFixedSize(200, 330);
+        auto* dv = new QVBoxLayout(dc);
+        dv->setContentsMargins(10, 12, 10, 12);
+        auto* pic = new QLabel(dc);
+        pic->setAlignment(Qt::AlignCenter);
+        pic->setStyleSheet("border:0;background:transparent;");
+        pic->setPixmap(Sagiri::icon("image", QColor(255, 255, 255, 120), 40).pixmap(40, 40));
+        dv->addWidget(pic, 1);
+        auto* nm = new QLabel(tr(dflt.label), dc);
+        nm->setAlignment(Qt::AlignCenter);
+        nm->setStyleSheet("border:0;color:#9aa7c7;");
+        dv->addWidget(nm);
+        auto img = std::make_shared<QImage>();
+        QPointer<QLabel> picGuard(pic);
+        auto front = [](const QImage& sk, bool sl) {  // vista de frente de la skin (cabeza, torso, brazos y piernas)
+            QImage out(16, 32, QImage::Format_ARGB32);
+            out.fill(Qt::transparent);
+            QPainter fp(&out);
+            const int aw = sl ? 3 : 4;
+            const bool modern = sk.height() >= 64;
+            fp.drawImage(4, 0, sk.copy(8, 8, 8, 8));
+            fp.drawImage(4, 0, sk.copy(40, 8, 8, 8));
+            fp.drawImage(4, 8, sk.copy(20, 20, 8, 12));
+            fp.drawImage(4 - aw, 8, sk.copy(44, 20, aw, 12));
+            fp.drawImage(12, 8, modern ? sk.copy(36, 52, aw, 12) : sk.copy(44, 20, aw, 12));
+            fp.drawImage(4, 20, sk.copy(4, 20, 4, 12));
+            fp.drawImage(8, 20, modern ? sk.copy(20, 52, 4, 12) : sk.copy(4, 20, 4, 12));
+            fp.end();
+            return QPixmap::fromImage(out.scaled(16 * 7, 32 * 7, Qt::KeepAspectRatio, Qt::FastTransformation));
+        };
+        const QString player = QString::fromLatin1(dflt.player), label = QString::fromLatin1(dflt.label);
+        const bool slim = dflt.slim;
+        Sagiri::Http::get().json(QUrl("https://api.mojang.com/users/profiles/minecraft/" + player), this, [this, img, picGuard, slim, front](const QJsonDocument& d1) {
+            const QString pid = d1.object().value("id").toString();
+            if (pid.isEmpty())
+                return;
+            Sagiri::Http::get().json(QUrl("https://sessionserver.mojang.com/session/minecraft/profile/" + pid), this, [this, img, picGuard, slim, front](const QJsonDocument& d2) {
+                const QJsonArray props = d2.object().value("properties").toArray();
+                if (props.isEmpty())
+                    return;
+                const QJsonObject tex = QJsonDocument::fromJson(QByteArray::fromBase64(props.first().toObject().value("value").toString().toLatin1())).object();
+                const QString url = tex.value("textures").toObject().value("SKIN").toObject().value("url").toString();
+                if (url.isEmpty())
+                    return;
+                Sagiri::Http::get().bytes(QUrl(url), this, [img, picGuard, slim, front](const QByteArray& b) {
+                    if (img->loadFromData(b) && picGuard)
+                        picGuard->setPixmap(front(*img, slim));
+                });
+            });
+        });
+        dv->addWidget(Sagiri::makeButton(dc, tr("Anadir a mis skins"), false, [this, img, label, slim]() {
+            if (img->isNull() || !m_list) {
+                emit toast(tr("La skin todavia no se ha descargado."));
+                return;
+            }
+            QTemporaryDir tmp;
+            const QString file = tmp.filePath("skin.png");
+            if (!tmp.isValid() || !img->save(file, "PNG")) {
+                emit toast(tr("No pude guardar la skin."));
+                return;
+            }
+            const QString msg = m_list->installSkin(file, label + ".png");
+            if (!msg.isEmpty()) {
+                emit toast(msg);
+                return;
+            }
+            for (int r = 0; r < m_list->rowCount(); ++r) {
+                const QString key = m_list->data(m_list->index(r), Qt::UserRole).toString();
+                auto* ns = m_list->skin(key);
+                if (ns && ns->name() == label) {
+                    ns->setModel(slim ? SkinModel::SLIM : SkinModel::CLASSIC);
+                    m_list->save();
+                    break;
+                }
+            }
+            emit toast(tr("%1 anadida a tus skins.").arg(label));
+            rebuild();
+        }, "plus"));
+        defRow->addWidget(dc);
+    }
+    defRow->addStretch(1);
+    bv->addWidget(defHost);
     auto* histTitle = new QLabel(tr("<h2>Historial de tu cuenta</h2>"), both);
     bv->addWidget(histTitle);
     m_histInfo = new QLabel(both);
@@ -3576,4 +3680,31 @@ void BedrockPage::rebuild()
         m_list->addWidget(none);
     }
     m_list->addStretch(1);
+}
+
+// Boton "Mostrar en la carpeta" en cada archivo (mod, textura o shader): abre el explorador con el archivo seleccionado.
+void InstancePage::addLocationButtons()
+{
+    for (auto* f : m_frames) {
+        if (f->findChild<QPushButton*>("rowLocate"))
+            continue;
+        const QString p = f->property("path").toString();
+        auto* hl = qobject_cast<QHBoxLayout*>(f->layout());
+        if (p.isEmpty() || !hl)
+            continue;
+        auto* b = new QPushButton(f);
+        b->setObjectName("rowLocate");
+        b->setIcon(Sagiri::icon("folder", Qt::white, 16));
+        b->setFixedSize(34, 34);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setToolTip(tr("Mostrar en la carpeta:\n%1").arg(QDir::toNativeSeparators(p)));
+        connect(b, &QPushButton::clicked, this, [p]() {
+#ifdef Q_OS_WIN
+            QProcess::startDetached("explorer.exe", QStringList() << "/select," << QDir::toNativeSeparators(p));
+#else
+            QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(p).absolutePath()));
+#endif
+        });
+        hl->insertWidget(qMax(0, int(hl->count()) - 2), b);
+    }
 }

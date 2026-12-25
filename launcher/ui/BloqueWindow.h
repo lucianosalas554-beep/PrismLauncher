@@ -88,6 +88,9 @@ class BloqueWindow : public QMainWindow {
     void createInstance();
     void renameInstance(const QString& id);
     bool installLocalFile(const QString& path, const QString& instId);
+    void duplicateInstance(const QString& id);
+    void repairInstance(const QString& id);
+    void stopRunning();
     void detectGames();
     void addGameCards();
     void loadInstalled(const QString& instId, const std::function<void()>& done);
@@ -133,6 +136,9 @@ class BloqueWindow : public QMainWindow {
     int m_othersPending = 0;
     Sagiri::DiscordPresence* m_discord = nullptr;
     BedrockPage* m_bedrock = nullptr;
+    QPushButton* m_stopBtn = nullptr;
+    QString m_runningKey;
+    bool m_hideInstalled = false;
     QList<QVariantMap> m_games;
     QHash<QString, QSet<QString>> m_installed;
     QTimer m_blurPersist;

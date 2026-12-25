@@ -492,6 +492,9 @@ QIcon icon(const QString& name, const QColor& color, int size)
         a.moveTo(16, 9);
         a.cubicTo(18, 11, 18, 13, 16, 15);
         p.drawPath(a);
+    } else if (name == "stop") {
+        p.setBrush(color);
+        p.drawRoundedRect(QRectF(6, 6, 12, 12), 2.5, 2.5);
     } else if (name == "sun") {  // shaders
         p.drawEllipse(QPointF(12, 12), 4.2, 4.2);
         for (int i = 0; i < 8; ++i) {

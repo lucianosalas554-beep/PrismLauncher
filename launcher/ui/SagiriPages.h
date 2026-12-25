@@ -59,6 +59,8 @@ class InstancePage : public QWidget {
     void exploreRequested(const QString& id);
     void advancedRequested(const QString& id);
     void renameRequested(const QString& id);
+    void duplicateRequested(const QString& id);
+    void repairRequested(const QString& id);
     void iconRequested(const QString& id);
     void deleteRequested(const QString& id);
     void toast(const QString& text);
@@ -72,6 +74,7 @@ class InstancePage : public QWidget {
     void updateOne(const QString& path);
     void updateAll();
     void markUpdates();
+    void addLocationButtons();
     void addRow(const QString& path, const QString& kind);
     void applyFilter();
     void lookupHashes();

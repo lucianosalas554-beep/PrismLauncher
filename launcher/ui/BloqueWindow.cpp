@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QDialog>
 #include <QGuiApplication>
+#include <QRegularExpression>
 #include "SagiriGameIcons.h"
 #include "archive/ArchiveReader.h"
 #include <QMimeData>
@@ -1239,6 +1240,24 @@ QWidget* BloqueWindow::makeSettings()
     jl->addWidget(closeAfter, 8, 0, 1, 2);
     jl->addWidget(new QLabel(tr("Clave de CurseForge"), ja), 9, 0);
     jl->addWidget(cfKey, 9, 1);
+    auto* startBox = new QComboBox(ja);
+    startBox->addItem(tr("Biblioteca (inicio)"), 0);
+    startBox->addItem(tr("Descubrir contenido"), 1);
+    startBox->addItem(tr("Selector de skin"), 2);
+    startBox->addItem(tr("Capturas"), 9);
+    startBox->addItem(tr("Noticias"), 3);
+    startBox->setCurrentIndex(qMax(0, startBox->findData(Sagiri::Config::get().value("start_page", 0).toInt())));
+    connect(startBox, &QComboBox::activated, this, [startBox]() { Sagiri::Config::get().setValueQuiet("start_page", startBox->currentData().toInt()); });
+    auto* minPlay = new Sagiri::SwitchBox(tr("Minimizar el launcher al iniciar Minecraft"), ja);
+    minPlay->setChecked(Sagiri::Config::get().value("minimize_on_play", false).toBool());
+    connect(minPlay, &QCheckBox::toggled, this, [](bool on) { Sagiri::Config::get().setValueQuiet("minimize_on_play", on); });
+    auto* refocus = new Sagiri::SwitchBox(tr("Volver a mostrar el launcher al cerrar el juego"), ja);
+    refocus->setChecked(Sagiri::Config::get().value("refocus_on_exit", false).toBool());
+    connect(refocus, &QCheckBox::toggled, this, [](bool on) { Sagiri::Config::get().setValueQuiet("refocus_on_exit", on); });
+    jl->addWidget(new QLabel(tr("Pagina de inicio"), ja), 10, 0);
+    jl->addWidget(startBox, 10, 1);
+    jl->addWidget(minPlay, 11, 0, 1, 2);
+    jl->addWidget(refocus, 12, 0, 1, 2);
     jl->setColumnStretch(1, 1);
     addSection(ja, tr("Java y juego"), "gear");
 
@@ -1247,7 +1266,7 @@ QWidget* BloqueWindow::makeSettings()
     auto* abl = new QVBoxLayout(ab);
     abl->setAlignment(Qt::AlignTop);
     abl->addWidget(new QLabel(tr("<h3>SagiriPrism</h3><p>Hecho sobre Prism Launcher (GPL-3.0). Uso personal.</p>")));
-    auto* verLabel = new QLabel(tr("<b>Version de SagiriPrism:</b> Actualizacion 5<br><span style='color:#9aa7c7'>Compilado el %1 a las %2</span>")
+    auto* verLabel = new QLabel(tr("<b>Version de SagiriPrism:</b> Actualizacion 7<br><span style='color:#9aa7c7'>Compilado el %1 a las %2</span>")
                                     .arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)),
                                 ab);
     verLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -1340,8 +1359,8 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     logoIcon->setPixmap(Sagiri::appIcon().pixmap(26, 26));
     m_logo = new QLabel("SagiriPrism", top);
     m_logo->setStyleSheet("font-size:18px;font-weight:800;padding:0;");
-    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 6 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
-    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 5 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 7 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 7 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
     th->addWidget(logoIcon);
     th->addWidget(m_logo);
     th->addSpacing(8);
@@ -1376,6 +1395,10 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     th->addWidget(m_dlBtn);
     m_status = new Sagiri::GlassLabel(top);
     m_status->setStyleSheet("background:rgba(255,255,255,0.07);border-radius:14px;padding:6px 14px;");
+    m_stopBtn = Sagiri::makeButton(top, tr("Detener"), false, [this]() { stopRunning(); }, "stop");
+    m_stopBtn->setToolTip(tr("Cierra el juego que esta en ejecucion"));
+    m_stopBtn->hide();
+    th->addWidget(m_stopBtn);
     th->addWidget(m_status);
     rv->addWidget(top);
 
@@ -1510,6 +1533,8 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     connect(m_instPage, &InstancePage::iconRequested, this, [this](const QString& id) { changeIcon(id); });
     connect(m_instPage, &InstancePage::deleteRequested, this, [this](const QString& id) { deleteInstance(id); });
     connect(m_instPage, &InstancePage::renameRequested, this, [this](const QString& id) { renameInstance(id); });
+    connect(m_instPage, &InstancePage::duplicateRequested, this, [this](const QString& id) { duplicateInstance(id); });
+    connect(m_instPage, &InstancePage::repairRequested, this, [this](const QString& id) { repairInstance(id); });
     connect(m_instPage, &InstancePage::toast, this, [this](const QString& t) { toast(t); });
     connect(m_skins, &SkinsPage::toast, this, [this](const QString& t) { toast(t); });
     connect(APPLICATION->instances(), &InstanceList::instancesChanged, this, [this]() { refresh(); });
@@ -1541,7 +1566,7 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     applyTheme();
     refresh();
     updateAccount();
-    go(PageLibrary, false);
+    go(Sagiri::Config::get().value("start_page", 0).toInt(), false);  // pagina de inicio elegida
 }
 
 void BloqueWindow::resizeEvent(QResizeEvent* e)
@@ -1720,6 +1745,31 @@ void BloqueWindow::updateStatus()
         }
     }
     m_status->setText(running.isEmpty() ? tr("No hay instancias en ejecucion") : tr("Jugando: %1").arg(running));
+    {  // juegos en ejecucion: boton Detener, punto verde en la biblioteca y comportamiento de la ventana
+        QStringList ids;
+        auto* il = APPLICATION->instances();
+        for (int i = 0; i < il->count(); ++i) {
+            if (il->at(i)->isRunning())
+                ids << il->at(i)->id();
+        }
+        const QString runKey = ids.join(",");
+        if (m_stopBtn)
+            m_stopBtn->setVisible(!ids.isEmpty());
+        if (runKey != m_runningKey) {
+            const bool wasRunning = !m_runningKey.isEmpty();
+            m_runningKey = runKey;
+            auto& cfgRun = Sagiri::Config::get();
+            if (!ids.isEmpty() && !wasRunning && cfgRun.value("minimize_on_play", false).toBool())
+                showMinimized();
+            if (ids.isEmpty() && wasRunning && cfgRun.value("refocus_on_exit", false).toBool()) {
+                showNormal();
+                raise();
+                activateWindow();
+            }
+            if (m_pages && m_pages->currentIndex() == PageLibrary)
+                rebuildLibrary();
+        }
+    }
     if (m_discord)
         m_discord->setActivity(running.isEmpty() ? tr("Usando SagiriPrism") : tr("Jugando: %1").arg(running),
                                running.isEmpty() ? m_crumbText->text() : QString("Minecraft"), !running.isEmpty());
@@ -1965,6 +2015,15 @@ void BloqueWindow::rebuildLibrary()
             c->setObjectName("card");
             c->setProperty("frameAccent", true);  // al pasar el raton el marco es del color del launcher
             c->setProperty("instId", x.id);  // para saber en que instancia se suelta un archivo
+            if (auto* runInst = APPLICATION->instances()->getInstanceById(x.id)) {
+                if (runInst->isRunning()) {  // punto verde: la instancia esta en ejecucion
+                    auto* dot = new QLabel(c);
+                    dot->setFixedSize(14, 14);
+                    dot->setStyleSheet("background:#22c55e;border-radius:7px;border:2px solid rgba(0,0,0,0.55);");
+                    dot->move(164 - 28, 12);
+                    dot->show();
+                }
+            }
             c->setFixedSize(164, 204);
             auto* cv = new QVBoxLayout(c);
             cv->setContentsMargins(10, 10, 10, 10);
@@ -1986,6 +2045,8 @@ void BloqueWindow::rebuildLibrary()
                 Sagiri::CardMenu menu(this);
                 QAction* play = menu.addAction(Sagiri::icon("play", Qt::white, 18), tr("Jugar"));
                 QAction* rename = menu.addAction(Sagiri::icon("edit", Qt::white, 18), tr("Renombrar"));
+                QAction* dup = menu.addAction(Sagiri::icon("plus", Qt::white, 18), tr("Duplicar"));
+                QAction* repair = menu.addAction(Sagiri::icon("refresh", Qt::white, 18), tr("Reparar"));
                 QAction* open = menu.addAction(Sagiri::icon("box", Qt::white, 18), tr("Abrir instancia"));
                 QAction* folder = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Abrir carpeta"));
                 QAction* icon = menu.addAction(Sagiri::icon("image", Qt::white, 18), tr("Cambiar icono"));
@@ -1997,6 +2058,10 @@ void BloqueWindow::rebuildLibrary()
                     launch(id);
                 else if (chosen == rename)
                     renameInstance(id);
+                else if (chosen == dup)
+                    duplicateInstance(id);
+                else if (chosen == repair)
+                    repairInstance(id);
                 else if (chosen == open)
                     openInstance(id);
                 else if (chosen == folder)
@@ -2128,6 +2193,13 @@ QWidget* BloqueWindow::makeDiscover()
     fp->setObjectName("panel");
     fp->setFixedWidth(250);
     auto* fv = new QVBoxLayout(fp);
+    auto* hideInst = new Sagiri::UiCheckBox(tr("Esconder ya instalados"), fp);
+    hideInst->setToolTip(tr("Elige una instancia (Explorar contenido) y se esconde lo que ya tiene instalado"));
+    connect(hideInst, &QCheckBox::toggled, this, [this](bool on) {
+        m_hideInstalled = on;
+        applyInstalledMarks();
+    });
+    fv->addWidget(hideInst);
     fv->addWidget(new QLabel(tr("<b>Version del juego</b>"), fp));
     m_dVer = new QComboBox(fp);
     m_dVer->addItem(tr("Cualquiera"), QString());
@@ -3072,6 +3144,7 @@ void BloqueWindow::applyInstalledMarks()
         auto* btn = f->findChild<QPushButton*>();
         if (!btn)
             continue;
+        f->setVisible(!(m_hideInstalled && set.contains(key)));
         if (set.contains(key)) {
             btn->setText(tr("Instalado"));
             btn->setIcon(Sagiri::icon("check", Qt::white, 18));
@@ -3119,4 +3192,147 @@ void BloqueWindow::checkThenInstall(const QString& instId, const QString& key, c
     }
     toast(tr("Revisando lo que ya tienes instalado..."));
     loadInstalled(instId, proceed);
+}
+
+// ------------------------------------------------------------------ detener, duplicar y reparar instancias
+void BloqueWindow::stopRunning()
+{
+    auto* il = APPLICATION->instances();
+    int stopped = 0;
+    for (int i = 0; i < il->count(); ++i) {
+        if (il->at(i)->isRunning() && APPLICATION->kill(il->at(i)))
+            ++stopped;
+    }
+    toast(stopped > 0 ? tr("Juego detenido.") : tr("No hay ningun juego en ejecucion."));
+}
+
+namespace {
+// Copia una carpeta completa (se ejecuta en un hilo aparte)
+bool copyInstanceTree(const QString& from, const QString& to)
+{
+    if (!QDir().mkpath(to))
+        return false;
+    const QFileInfoList list = QDir(from).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+    for (const QFileInfo& fi : list) {
+        const QString dst = QDir(to).filePath(fi.fileName());
+        if (fi.isDir()) {
+            if (!copyInstanceTree(fi.absoluteFilePath(), dst))
+                return false;
+        } else if (!QFile::copy(fi.absoluteFilePath(), dst)) {
+            return false;
+        }
+    }
+    return true;
+}
+}  // namespace
+
+void BloqueWindow::duplicateInstance(const QString& id)
+{
+    auto* inst = APPLICATION->instances()->getInstanceById(id);
+    if (!inst)
+        return;
+    if (inst->isRunning()) {
+        toast(tr("Cierra el juego antes de duplicar la instancia."));
+        return;
+    }
+    const QString root = inst->instanceRoot();
+    if (QFileInfo::exists(QDir(root).filePath("sagiri-link.txt"))) {
+        toast(tr("Esta instancia esta vinculada a otro launcher: no se puede duplicar."));
+        return;
+    }
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, tr("Duplicar instancia"), tr("Nombre de la copia:"), QLineEdit::Normal, inst->name() + " (copia)", &ok).trimmed();
+    if (!ok || name.isEmpty())
+        return;
+    // la copia se guarda junto a las demas instancias
+    const QString base = QFileInfo(root).absoluteDir().absolutePath();
+    QString folder = name;
+    folder.replace(QRegularExpression("[^A-Za-z0-9._ -]"), "_");
+    folder = folder.trimmed();
+    if (folder.isEmpty())
+        folder = "copia";
+    QString target = QDir(base).filePath(folder);
+    int n = 2;
+    while (QFileInfo::exists(target))
+        target = QDir(base).filePath(folder + "-" + QString::number(n++));
+    auto& hub = Sagiri::Downloads::get();
+    const int hubId = hub.begin(tr("Duplicando %1").arg(inst->name()), tr("Copiando archivos..."));
+    go(PageDownloads);
+    auto* watcher = new QFutureWatcher<bool>(this);
+    connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, target, name, hubId]() {
+        const bool copied = watcher->result();
+        watcher->deleteLater();
+        auto& h = Sagiri::Downloads::get();
+        if (!copied) {
+            QDir(target).removeRecursively();
+            h.finish(hubId, false, tr("No pude copiar todos los archivos."));
+            return;
+        }
+        // nombre nuevo y estadisticas a cero
+        QFile cfg(QDir(target).filePath("instance.cfg"));
+        if (cfg.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            const QString text = QString::fromUtf8(cfg.readAll());
+            cfg.close();
+            QStringList lines;
+            for (const QString& l : text.split('\n')) {
+                const QString t = l.trimmed();
+                if (t.startsWith("name=") || t.startsWith("lastLaunchTime=") || t.startsWith("totalTimePlayed=") || t.startsWith("lastTimePlayed="))
+                    continue;
+                lines << l;
+            }
+            int idx = -1;
+            for (int i = 0; i < lines.size(); ++i) {
+                if (lines.at(i).trimmed() == "[General]") {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx < 0) {
+                lines.prepend("[General]");
+                idx = 0;
+            }
+            lines.insert(idx + 1, "name=" + name);
+            if (cfg.open(QIODevice::WriteOnly | QIODevice::Text)) {
+                cfg.write(lines.join("\n").toUtf8());
+                cfg.close();
+            }
+        }
+        APPLICATION->instances()->loadList();
+        h.finish(hubId, true, tr("Copia creada"));
+        refresh();
+    });
+    watcher->setFuture(QtConcurrent::run([root, target]() { return copyInstanceTree(root, target); }));
+}
+
+// Reparar: borra los archivos temporales del juego y vuelve a revisar librerias y recursos (descarga lo que falte).
+void BloqueWindow::repairInstance(const QString& id)
+{
+    auto* inst = APPLICATION->instances()->getInstanceById(id);
+    if (!inst)
+        return;
+    if (inst->isRunning()) {
+        toast(tr("Cierra el juego antes de reparar la instancia."));
+        return;
+    }
+    QDir(QDir(inst->instanceRoot()).filePath("natives")).removeRecursively();
+    auto tasks = inst->createUpdateTask();
+    auto list = std::make_shared<decltype(tasks)>(tasks);
+    auto& hub = Sagiri::Downloads::get();
+    const int hubId = hub.begin(tr("Reparando %1").arg(inst->name()), tr("Revisando archivos del juego..."));
+    go(PageDownloads);
+    auto step = std::make_shared<std::function<void(int)>>();
+    *step = [this, list, step, hubId](int i) {
+        auto& h = Sagiri::Downloads::get();
+        if (i >= list->size()) {
+            h.finish(hubId, true, tr("Instancia reparada"));
+            return;
+        }
+        Task* t = list->at(i).get();
+        connect(t, &Task::status, this, [hubId](const QString& s) { Sagiri::Downloads::get().update(hubId, -1, -1, s); });
+        connect(t, &Task::progress, this, [hubId](qint64 a, qint64 b) { Sagiri::Downloads::get().update(hubId, a, b); });
+        connect(t, &Task::succeeded, this, [step, i]() { (*step)(i + 1); });
+        connect(t, &Task::failed, this, [hubId](const QString& reason) { Sagiri::Downloads::get().finish(hubId, false, reason); });
+        t->start();
+    };
+    (*step)(0);
 }
