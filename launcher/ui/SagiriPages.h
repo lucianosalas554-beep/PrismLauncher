@@ -63,6 +63,8 @@ class InstancePage : public QWidget {
     void repairRequested(const QString& id);
     void worldsRequested(const QString& id);
     void logsRequested(const QString& id);
+    void settingsRequested(const QString& id);
+    void exportRequested(const QString& id);
     void iconRequested(const QString& id);
     void deleteRequested(const QString& id);
     void toast(const QString& text);

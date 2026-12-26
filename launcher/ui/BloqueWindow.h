@@ -98,6 +98,10 @@ class BloqueWindow : public QMainWindow {
     void addLibraryFilters();
     void applyLibraryFilters();
     bool libraryMatches(const QString& instId) const;
+    void openInstanceSettings(const QString& id);
+    void exportMrpack(const QString& id);
+    void moveToGroup(const QString& id, const QString& group);
+    void applyCustomGroups();
     void detectGames();
     void addGameCards();
     void loadInstalled(const QString& instId, const std::function<void()>& done);

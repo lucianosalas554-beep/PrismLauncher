@@ -6,6 +6,12 @@
 #include <QApplication>
 #include <QDialog>
 #include <QGuiApplication>
+#include "modplatform/modrinth/ModrinthPackExportTask.h"
+#include "meta/Version.h"
+#include "meta/VersionList.h"
+#include "meta/Index.h"
+#include <QFormLayout>
+#include <QStandardPaths>
 #include "LaunchMode.h"
 #include "minecraft/launch/MinecraftTarget.h"
 #include "minecraft/World.h"
@@ -1271,6 +1277,7 @@ QWidget* BloqueWindow::makeSettings()
     jl->addWidget(startBox, 10, 1);
     jl->addWidget(minPlay, 11, 0, 1, 2);
     jl->addWidget(refocus, 12, 0, 1, 2);
+    jl->addWidget(Sagiri::makeButton(ja, tr("Ajustes de Java, memoria, ventana y comandos..."), false, [this]() { openInstanceSettings(QString()); }, "gear"), 13, 0, 1, 2);
     jl->setColumnStretch(1, 1);
     addSection(ja, tr("Java y juego"), "gear");
 
@@ -1279,7 +1286,7 @@ QWidget* BloqueWindow::makeSettings()
     auto* abl = new QVBoxLayout(ab);
     abl->setAlignment(Qt::AlignTop);
     abl->addWidget(new QLabel(tr("<h3>SagiriPrism</h3><p>Hecho sobre Prism Launcher (GPL-3.0). Uso personal.</p>")));
-    auto* verLabel = new QLabel(tr("<b>Version de SagiriPrism:</b> Actualizacion 8<br><span style='color:#9aa7c7'>Compilado el %1 a las %2</span>")
+    auto* verLabel = new QLabel(tr("<b>Version de SagiriPrism:</b> Actualizacion 9<br><span style='color:#9aa7c7'>Compilado el %1 a las %2</span>")
                                     .arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)),
                                 ab);
     verLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -1372,9 +1379,10 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     logoIcon->setPixmap(Sagiri::appIcon().pixmap(26, 26));
     m_logo = new QLabel("SagiriPrism", top);
     m_logo->setStyleSheet("font-size:18px;font-weight:800;padding:0;");
-    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 8 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
-    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 8 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
-    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 8 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 9 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 9 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 9 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 9 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
     th->addWidget(logoIcon);
     th->addWidget(m_logo);
     th->addSpacing(8);
@@ -1551,6 +1559,8 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     connect(m_instPage, &InstancePage::repairRequested, this, [this](const QString& id) { repairInstance(id); });
     connect(m_instPage, &InstancePage::worldsRequested, this, [this](const QString& id) { openWorlds(id); });
     connect(m_instPage, &InstancePage::logsRequested, this, [this](const QString& id) { openLogs(id); });
+    connect(m_instPage, &InstancePage::settingsRequested, this, [this](const QString& id) { openInstanceSettings(id); });
+    connect(m_instPage, &InstancePage::exportRequested, this, [this](const QString& id) { exportMrpack(id); });
     connect(m_instPage, &InstancePage::toast, this, [this](const QString& t) { toast(t); });
     connect(m_skins, &SkinsPage::toast, this, [this](const QString& t) { toast(t); });
     connect(APPLICATION->instances(), &InstanceList::instancesChanged, this, [this]() { refresh(); });
@@ -2065,6 +2075,19 @@ void BloqueWindow::rebuildLibrary()
                 QAction* repair = menu.addAction(Sagiri::icon("refresh", Qt::white, 18), tr("Reparar"));
                 QAction* worldsAct = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Mundos"));
                 QAction* logsAct = menu.addAction(Sagiri::icon("news", Qt::white, 18), tr("Registro del juego"));
+                QAction* settingsAct = menu.addAction(Sagiri::icon("gear", Qt::white, 18), tr("Ajustes de la instancia"));
+                QAction* exportAct = menu.addAction(Sagiri::icon("download", Qt::white, 18), tr("Exportar como modpack (.mrpack)"));
+                QMenu* grpMenu = menu.addMenu(tr("Mover a grupo"));
+                const QString curGroup = APPLICATION->instances()->getInstanceGroup(id);
+                for (const QString& gname : APPLICATION->instances()->getGroups()) {
+                    QAction* ga = grpMenu->addAction(gname);
+                    ga->setCheckable(true);
+                    ga->setChecked(gname == curGroup);
+                    ga->setData("grp:" + gname);
+                }
+                grpMenu->addSeparator();
+                grpMenu->addAction(tr("Nuevo grupo..."))->setData("grpnew:");
+                grpMenu->addAction(tr("Quitar del grupo"))->setData("grp:");
                 QAction* open = menu.addAction(Sagiri::icon("box", Qt::white, 18), tr("Abrir instancia"));
                 QAction* folder = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Abrir carpeta"));
                 QAction* icon = menu.addAction(Sagiri::icon("image", Qt::white, 18), tr("Cambiar icono"));
@@ -2072,7 +2095,14 @@ void BloqueWindow::rebuildLibrary()
                 QAction* del = menu.addAction(Sagiri::icon("trash", Qt::white, 18), tr("Eliminar"));
                 menu.setDanger(del);
                 QAction* chosen = menu.exec(c->mapToGlobal(pos));
-                if (chosen == play)
+                if (chosen && chosen->data().toString().startsWith("grpnew:")) {
+                    bool okGroup = false;
+                    const QString newGroup = QInputDialog::getText(this, tr("Nuevo grupo"), tr("Nombre del grupo:"), QLineEdit::Normal, QString(), &okGroup).trimmed();
+                    if (okGroup && !newGroup.isEmpty())
+                        moveToGroup(id, newGroup);
+                } else if (chosen && chosen->data().toString().startsWith("grp:"))
+                    moveToGroup(id, chosen->data().toString().mid(4));
+                else if (chosen == play)
                     launch(id);
                 else if (chosen == rename)
                     renameInstance(id);
@@ -2084,6 +2114,10 @@ void BloqueWindow::rebuildLibrary()
                     openWorlds(id);
                 else if (chosen == logsAct)
                     openLogs(id);
+                else if (chosen == settingsAct)
+                    openInstanceSettings(id);
+                else if (chosen == exportAct)
+                    exportMrpack(id);
                 else if (chosen == open)
                     openInstance(id);
                 else if (chosen == folder)
@@ -3918,6 +3952,15 @@ void BloqueWindow::addLibraryFilters()
     h->addWidget(cl);
     h->addWidget(cv);
     h->addWidget(cm);
+    auto* cg = new QComboBox(bar);
+    cg->addItem(tr("Agrupar: como estaba"), false);
+    cg->addItem(tr("Agrupar: mis grupos"), true);
+    cg->setCurrentIndex(Sagiri::Config::get().value("custom_groups", false).toBool() ? 1 : 0);
+    connect(cg, &QComboBox::activated, this, [this, cg]() {
+        Sagiri::Config::get().setValueQuiet("custom_groups", cg->currentData().toBool());
+        rebuildLibrary();
+    });
+    h->addWidget(cg);
     h->addWidget(Sagiri::makeButton(bar, tr("Limpiar"), false, [this]() {
         m_fLoader.clear();
         m_fVersion.clear();
@@ -3925,6 +3968,7 @@ void BloqueWindow::addLibraryFilters()
         rebuildLibrary();
     }));
     h->addStretch(1);
+    applyCustomGroups();
     m_libLayout->insertWidget(0, bar);
     applyLibraryFilters();
 }
@@ -4063,4 +4107,565 @@ void BloqueWindow::addHomeSection()
         }
     }
     m_libLayout->insertWidget(0, box);
+}
+
+// ------------------------------------------------------------------ ajustes de la instancia (y globales), grupos y exportar
+namespace {
+
+// Ajustes de Java, memoria, ventana y comandos. Con una instancia: se pueden sobrescribir los ajustes globales.
+// Sin instancia (id vacio): son los ajustes globales.
+class InstanceSettingsDialog : public QDialog {
+   public:
+    InstanceSettingsDialog(const QString& instId, QWidget* parent) : QDialog(parent), m_id(instId)
+    {
+        m_inst = instId.isEmpty() ? nullptr : APPLICATION->instances()->getInstanceById(instId);
+        if (m_inst) {
+            auto sp = m_inst->settings();
+            m_get = [sp](const QString& k) { return sp->get(k); };
+            m_set = [sp](const QString& k, const QVariant& v) { sp->set(k, v); };
+        } else {
+            auto sp = APPLICATION->settings();
+            m_get = [sp](const QString& k) { return sp->get(k); };
+            m_set = [sp](const QString& k, const QVariant& v) { sp->set(k, v); };
+        }
+        const bool inst = m_inst != nullptr;
+        setWindowTitle(inst ? QObject::tr("Ajustes de %1").arg(m_inst->name()) : QObject::tr("Ajustes globales de Java y juego"));
+        resize(780, 620);
+        auto* root = new QVBoxLayout(this);
+        root->setContentsMargins(18, 16, 18, 14);
+        root->setSpacing(10);
+        auto* tabsRow = new QHBoxLayout();
+        auto* group = new QButtonGroup(this);
+        group->setExclusive(true);
+        auto* stack = new QStackedWidget(this);
+        auto addPage = [&](const QString& title) {
+            auto* page = new QWidget();
+            auto* v = new QVBoxLayout(page);
+            v->setContentsMargins(0, 8, 0, 0);
+            v->setSpacing(10);
+            const int index = stack->addWidget(page);
+            auto* b = new QPushButton(title, this);
+            b->setCheckable(true);
+            b->setProperty("seg", true);
+            group->addButton(b);
+            tabsRow->addWidget(b);
+            connect(b, &QPushButton::clicked, this, [stack, index]() { stack->setCurrentIndex(index); });
+            if (index == 0)
+                b->setChecked(true);
+            return v;
+        };
+        // guarda un grupo de controles con su casilla "usar ajustes propios" (solo en instancias)
+        auto overrideBox = [&](QVBoxLayout* v, const QString& text, const QString& key, const QList<QWidget*>& controls) -> QCheckBox* {
+            if (!inst) {
+                for (QWidget* w : controls)
+                    w->setEnabled(true);
+                return nullptr;
+            }
+            auto* cb = new Sagiri::UiCheckBox(text, this);
+            cb->setChecked(m_get(key).toBool());
+            for (QWidget* w : controls)
+                w->setEnabled(cb->isChecked());
+            connect(cb, &QCheckBox::toggled, this, [controls](bool on) {
+                for (QWidget* w : controls)
+                    w->setEnabled(on);
+            });
+            v->addWidget(cb);
+            return cb;
+        };
+        auto note = [&](QVBoxLayout* v, const QString& text) {
+            auto* l = new QLabel(text, this);
+            l->setWordWrap(true);
+            l->setStyleSheet("color:#9aa7c7;");
+            v->addWidget(l);
+        };
+
+        // ---- General (solo instancias)
+        if (inst) {
+            auto* v = addPage(QObject::tr("General"));
+            auto* form = new QFormLayout();
+            form->setSpacing(10);
+            m_name = new QLineEdit(m_inst->name(), this);
+            form->addRow(QObject::tr("Nombre"), m_name);
+            m_group = new QComboBox(this);
+            m_group->setEditable(true);
+            m_group->addItem(QString());
+            m_group->addItems(APPLICATION->instances()->getGroups());
+            m_group->setCurrentText(APPLICATION->instances()->getInstanceGroup(m_id));
+            form->addRow(QObject::tr("Grupo"), m_group);
+            auto* iconBtn = Sagiri::makeButton(this, QObject::tr("Cambiar icono..."), false, [this]() {
+                IconPickerDialog dlg(this);
+                dlg.execWithSelection(m_inst->iconKey());
+                if (dlg.result() == QDialog::Accepted)
+                    m_inst->setIconKey(dlg.selectedIconKey);
+            });
+            form->addRow(QObject::tr("Icono"), iconBtn);
+            v->addLayout(form);
+            // versiones
+            auto* pp = m_inst->getPackProfile();
+            const QString curMc = pp ? pp->getComponentVersion("net.minecraft") : QString();
+            m_loaderUid = QString();
+            for (const char* uid : { "net.fabricmc.fabric-loader", "org.quiltmc.quilt-loader", "net.neoforged", "net.minecraftforge" }) {
+                if (pp && !pp->getComponentVersion(uid).isEmpty()) {
+                    m_loaderUid = QString::fromLatin1(uid);
+                    break;
+                }
+            }
+            m_curLoaderVersion = m_loaderUid.isEmpty() ? QString() : pp->getComponentVersion(m_loaderUid);
+            m_curMc = curMc;
+            auto* vform = new QFormLayout();
+            vform->setSpacing(10);
+            m_mc = new QComboBox(this);
+            m_mc->setMinimumWidth(260);
+            m_snap = new Sagiri::UiCheckBox(QObject::tr("Incluir snapshots"), this);
+            auto* mcRow = new QHBoxLayout();
+            mcRow->addWidget(m_mc, 1);
+            mcRow->addWidget(m_snap);
+            vform->addRow(QObject::tr("Version de Minecraft"), mcRow);
+            if (!m_loaderUid.isEmpty()) {
+                m_loader = new QComboBox(this);
+                vform->addRow(QObject::tr("Version del cargador"), m_loader);
+            }
+            v->addLayout(vform);
+            note(v, QObject::tr("Cambiar la version puede romper mods y mundos: haz antes una copia (menu de la instancia > Duplicar). Se aplica la proxima vez que abras el juego."));
+            v->addStretch(1);
+            auto refillMc = [this]() {
+                fillVersions("net.minecraft", m_mc, m_curMc, [this](const BaseVersion::Ptr& bv) { return m_snap->isChecked() || bv->typeString() == "release"; });
+            };
+            auto refillLoader = [this]() {
+                if (!m_loader)
+                    return;
+                const QString mcSel = m_mc->currentData().toString();
+                const QString uid = m_loaderUid;
+                fillVersions(uid, m_loader, m_curLoaderVersion, [uid, mcSel](const BaseVersion::Ptr& bv) {
+                    if (uid != "net.minecraftforge" && uid != "net.neoforged")
+                        return true;
+                    auto mv = std::dynamic_pointer_cast<Meta::Version>(bv);
+                    if (!mv)
+                        return true;
+                    for (const auto& r : mv->requiredSet()) {
+                        if (r.uid == "net.minecraft")
+                            return r.equalsVersion == mcSel;
+                    }
+                    return true;
+                });
+            };
+            connect(m_snap, &QCheckBox::toggled, this, [refillMc]() { refillMc(); });
+            connect(m_mc, &QComboBox::activated, this, [refillLoader]() { refillLoader(); });
+            refillMc();
+            refillLoader();
+        }
+
+        // ---- Java y memoria
+        {
+            auto* v = addPage(QObject::tr("Java y memoria"));
+            if (!inst)
+                note(v, QObject::tr("Estos ajustes valen para todas las instancias que no tengan los suyos propios."));
+            auto* javaBox = new QWidget(this);
+            auto* jf = new QFormLayout(javaBox);
+            jf->setContentsMargins(0, 0, 0, 0);
+            m_javaPath = new QLineEdit(m_get("JavaPath").toString(), this);
+            m_javaPath->setPlaceholderText(QObject::tr("Vacio = Java automatico"));
+            auto* pathRow = new QHBoxLayout();
+            pathRow->addWidget(m_javaPath, 1);
+            auto* browse = Sagiri::makeButton(this, QObject::tr("Buscar..."), false, [this]() {
+                const QString f = QFileDialog::getOpenFileName(this, QObject::tr("Elegir Java"), QString(), QObject::tr("Java") + " (java.exe javaw.exe java);;" + QObject::tr("Todos") + " (*)");
+                if (!f.isEmpty())
+                    m_javaPath->setText(f);
+            });
+            pathRow->addWidget(browse);
+            jf->addRow(QObject::tr("Ruta de Java"), pathRow);
+            m_ovJava = overrideBox(v, QObject::tr("Usar otra ruta de Java en esta instancia"), "OverrideJavaLocation", { m_javaPath, browse });
+            v->addWidget(javaBox);
+            auto* argsBox = new QWidget(this);
+            auto* af = new QFormLayout(argsBox);
+            af->setContentsMargins(0, 0, 0, 0);
+            m_jvmArgs = new QLineEdit(m_get("JvmArgs").toString(), this);
+            af->addRow(QObject::tr("Argumentos de Java"), m_jvmArgs);
+            m_ovArgs = overrideBox(v, QObject::tr("Usar argumentos de Java propios en esta instancia"), "OverrideJavaArgs", { m_jvmArgs });
+            v->addWidget(argsBox);
+            auto* memBox = new QWidget(this);
+            auto* mf = new QFormLayout(memBox);
+            mf->setContentsMargins(0, 0, 0, 0);
+            m_minMem = new QSpinBox(this);
+            m_minMem->setRange(128, 131072);
+            m_minMem->setSingleStep(256);
+            m_minMem->setSuffix(" MB");
+            m_minMem->setValue(m_get("MinMemAlloc").toInt());
+            m_maxMem = new QSpinBox(this);
+            m_maxMem->setRange(256, 131072);
+            m_maxMem->setSingleStep(256);
+            m_maxMem->setSuffix(" MB");
+            m_maxMem->setValue(m_get("MaxMemAlloc").toInt());
+            mf->addRow(QObject::tr("Memoria minima"), m_minMem);
+            mf->addRow(QObject::tr("Memoria maxima"), m_maxMem);
+            m_ovMem = overrideBox(v, QObject::tr("Usar memoria propia en esta instancia"), "OverrideMemory", { m_minMem, m_maxMem });
+            v->addWidget(memBox);
+            v->addStretch(1);
+        }
+
+        // ---- Ventana
+        {
+            auto* v = addPage(QObject::tr("Ventana"));
+            auto* winBox = new QWidget(this);
+            auto* wf = new QFormLayout(winBox);
+            wf->setContentsMargins(0, 0, 0, 0);
+            m_maximized = new Sagiri::UiCheckBox(QObject::tr("Abrir el juego maximizado"), this);
+            m_maximized->setChecked(m_get("LaunchMaximized").toBool());
+            m_winW = new QSpinBox(this);
+            m_winW->setRange(320, 16384);
+            m_winW->setValue(m_get("MinecraftWinWidth").toInt());
+            m_winH = new QSpinBox(this);
+            m_winH->setRange(240, 16384);
+            m_winH->setValue(m_get("MinecraftWinHeight").toInt());
+            wf->addRow(m_maximized);
+            wf->addRow(QObject::tr("Ancho"), m_winW);
+            wf->addRow(QObject::tr("Alto"), m_winH);
+            m_ovWin = overrideBox(v, QObject::tr("Usar tamano de ventana propio en esta instancia"), "OverrideWindow", { m_maximized, m_winW, m_winH });
+            v->addWidget(winBox);
+            v->addStretch(1);
+        }
+
+        // ---- Comandos
+        {
+            auto* v = addPage(QObject::tr("Comandos"));
+            note(v, QObject::tr("Programas que se ejecutan antes de abrir el juego, alrededor de Java o al cerrar. Solo si sabes lo que haces."));
+            auto* cmdBox = new QWidget(this);
+            auto* cf = new QFormLayout(cmdBox);
+            cf->setContentsMargins(0, 0, 0, 0);
+            m_pre = new QLineEdit(m_get("PreLaunchCommand").toString(), this);
+            m_wrap = new QLineEdit(m_get("WrapperCommand").toString(), this);
+            m_post = new QLineEdit(m_get("PostExitCommand").toString(), this);
+            cf->addRow(QObject::tr("Antes de jugar"), m_pre);
+            cf->addRow(QObject::tr("Comando envoltorio"), m_wrap);
+            cf->addRow(QObject::tr("Despues de cerrar"), m_post);
+            m_ovCmd = overrideBox(v, QObject::tr("Usar comandos propios en esta instancia"), "OverrideCommands", { m_pre, m_wrap, m_post });
+            v->addWidget(cmdBox);
+            v->addStretch(1);
+        }
+
+        tabsRow->addStretch(1);
+        root->addLayout(tabsRow);
+        root->addWidget(stack, 1);
+        auto* bottom = new QHBoxLayout();
+        bottom->addStretch(1);
+        bottom->addWidget(Sagiri::makeButton(this, QObject::tr("Cancelar"), false, [this]() { reject(); }));
+        bottom->addWidget(Sagiri::makeButton(this, QObject::tr("Guardar"), true, [this]() {
+            if (save())
+                accept();
+        }, "check"));
+        root->addLayout(bottom);
+        for (auto* b : findChildren<QPushButton*>()) {
+            b->setAutoDefault(false);
+            b->setDefault(false);
+        }
+    }
+
+   private:
+    // llena una lista de versiones desde los metadatos de Prism (se descargan si hace falta)
+    void fillVersions(const QString& uid, QComboBox* combo, const QString& current, const std::function<bool(const BaseVersion::Ptr&)>& accept)
+    {
+        auto list = APPLICATION->metadataIndex()->get(uid);
+        if (!list) {
+            combo->clear();
+            if (!current.isEmpty())
+                combo->addItem(current, current);
+            return;
+        }
+        auto fill = [list, combo, current, accept]() {
+            QPointer<QComboBox> guard(combo);
+            if (!guard)
+                return;
+            guard->clear();
+            for (int i = 0; i < list->count(); ++i) {
+                const BaseVersion::Ptr bv = list->at(i);
+                if (!accept(bv))
+                    continue;
+                const QString d = bv->descriptor();
+                const QString t = bv->typeString();
+                guard->addItem(t.isEmpty() || t == "release" ? d : d + " (" + t + ")", d);
+            }
+            int idx = guard->findData(current);
+            if (idx < 0 && !current.isEmpty()) {
+                guard->insertItem(0, current + " (actual)", current);
+                idx = 0;
+            }
+            guard->setCurrentIndex(qMax(0, idx));
+        };
+        if (list->isLoaded()) {
+            fill();
+            return;
+        }
+        auto task = list->getLoadTask();
+        if (!task) {
+            fill();
+            return;
+        }
+        QObject::connect(task.get(), &Task::succeeded, combo, [fill, task]() { fill(); });
+        QObject::connect(task.get(), &Task::failed, combo, [fill, task](const QString&) { fill(); });
+        task->start();
+    }
+
+    bool save()
+    {
+        const bool inst = m_inst != nullptr;
+        if (inst) {
+            const QString newMc = m_mc ? m_mc->currentData().toString() : m_curMc;
+            const QString newLoader = m_loader ? m_loader->currentData().toString() : m_curLoaderVersion;
+            const bool versionChanged = (newMc != m_curMc && !newMc.isEmpty()) || (newLoader != m_curLoaderVersion && !newLoader.isEmpty());
+            if (versionChanged) {
+                if (m_inst->isRunning()) {
+                    QMessageBox::warning(this, QObject::tr("Ajustes"), QObject::tr("Cierra el juego antes de cambiar la version."));
+                    return false;
+                }
+                if (QMessageBox::question(this, QObject::tr("Cambiar version"), QObject::tr("Vas a cambiar la version del juego o del cargador. Los mods y mundos pueden dejar de funcionar. ¿Seguir?")) != QMessageBox::Yes)
+                    return false;
+                if (auto* pp = m_inst->getPackProfile()) {
+                    if (!newMc.isEmpty() && newMc != m_curMc)
+                        pp->setComponentVersion("net.minecraft", newMc);
+                    if (!m_loaderUid.isEmpty() && !newLoader.isEmpty() && newLoader != m_curLoaderVersion)
+                        pp->setComponentVersion(m_loaderUid, newLoader);
+                    pp->resolve(Net::Mode::Online);
+                }
+            }
+            const QString name = m_name->text().trimmed();
+            if (!name.isEmpty() && name != m_inst->name())
+                m_inst->setName(name);
+            APPLICATION->instances()->setInstanceGroup(m_id, m_group->currentText().trimmed());
+        }
+        auto put = [&](QCheckBox* ov, const QString& ovKey, const std::function<void()>& writeValues) {
+            if (inst) {
+                m_set(ovKey, ov && ov->isChecked());
+                if (ov && ov->isChecked())
+                    writeValues();
+            } else {
+                writeValues();
+            }
+        };
+        put(m_ovJava, "OverrideJavaLocation", [&]() { m_set("JavaPath", m_javaPath->text().trimmed()); });
+        put(m_ovArgs, "OverrideJavaArgs", [&]() { m_set("JvmArgs", m_jvmArgs->text()); });
+        put(m_ovMem, "OverrideMemory", [&]() {
+            const int mn = qMin(m_minMem->value(), m_maxMem->value());
+            m_set("MinMemAlloc", mn);
+            m_set("MaxMemAlloc", m_maxMem->value());
+        });
+        put(m_ovWin, "OverrideWindow", [&]() {
+            m_set("LaunchMaximized", m_maximized->isChecked());
+            m_set("MinecraftWinWidth", m_winW->value());
+            m_set("MinecraftWinHeight", m_winH->value());
+        });
+        put(m_ovCmd, "OverrideCommands", [&]() {
+            m_set("PreLaunchCommand", m_pre->text());
+            m_set("WrapperCommand", m_wrap->text());
+            m_set("PostExitCommand", m_post->text());
+        });
+        return true;
+    }
+
+    QString m_id, m_loaderUid, m_curMc, m_curLoaderVersion;
+    MinecraftInstance* m_inst = nullptr;
+    std::function<QVariant(const QString&)> m_get;
+    std::function<void(const QString&, const QVariant&)> m_set;
+    QLineEdit *m_name = nullptr, *m_javaPath = nullptr, *m_jvmArgs = nullptr, *m_pre = nullptr, *m_wrap = nullptr, *m_post = nullptr;
+    QComboBox *m_group = nullptr, *m_mc = nullptr, *m_loader = nullptr;
+    QCheckBox *m_snap = nullptr, *m_maximized = nullptr, *m_ovJava = nullptr, *m_ovArgs = nullptr, *m_ovMem = nullptr, *m_ovWin = nullptr, *m_ovCmd = nullptr;
+    QSpinBox *m_minMem = nullptr, *m_maxMem = nullptr, *m_winW = nullptr, *m_winH = nullptr;
+};
+
+}  // namespace
+
+void BloqueWindow::openInstanceSettings(const QString& id)
+{
+    if (!id.isEmpty() && !APPLICATION->instances()->getInstanceById(id))
+        return;
+    InstanceSettingsDialog dlg(id, this);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    refresh();
+    if (!id.isEmpty() && m_curInst == id)
+        m_instPage->setInstance(id);
+    toast(id.isEmpty() ? tr("Ajustes globales guardados.") : tr("Ajustes de la instancia guardados."));
+}
+
+void BloqueWindow::moveToGroup(const QString& id, const QString& group)
+{
+    APPLICATION->instances()->setInstanceGroup(id, group);
+    rebuildLibrary();
+    toast(group.isEmpty() ? tr("Instancia fuera de grupos.") : tr("Movida al grupo \"%1\".").arg(group));
+}
+
+// Con "Agrupar: mis grupos" las tarjetas se ordenan en secciones segun el grupo de cada instancia.
+void BloqueWindow::applyCustomGroups()
+{
+    if (!m_libLayout || !Sagiri::Config::get().value("custom_groups", false).toBool())
+        return;
+    QList<QWidget*> cards, hosts, titles;
+    int firstIdx = -1, cols = 4;
+    for (int i = 0; i < m_libLayout->count(); ++i) {
+        QWidget* host = m_libLayout->itemAt(i)->widget();
+        auto* g = host ? qobject_cast<QGridLayout*>(host->layout()) : nullptr;
+        if (!g)
+            continue;
+        bool has = false;
+        const QList<QWidget*> kids = host->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly);
+        for (QWidget* c : kids) {
+            if (!c->property("instId").toString().isEmpty()) {
+                cards << c;
+                has = true;
+            }
+        }
+        if (!has)
+            continue;
+        hosts << host;
+        cols = qMax(cols, g->columnCount());
+        int start = i;
+        if (i > 0) {
+            if (auto* lab = qobject_cast<QLabel*>(m_libLayout->itemAt(i - 1)->widget())) {
+                titles << lab;
+                start = i - 1;
+            }
+        }
+        if (firstIdx < 0)
+            firstIdx = start;
+    }
+    if (cards.isEmpty() || firstIdx < 0)
+        return;
+    auto* il = APPLICATION->instances();
+    QMap<QString, QList<QWidget*>> byGroup;
+    for (QWidget* c : cards)
+        byGroup[il->getInstanceGroup(c->property("instId").toString())].append(c);
+    for (QWidget* w : hosts)
+        m_libLayout->removeWidget(w);
+    for (QWidget* w : titles)
+        m_libLayout->removeWidget(w);
+    QStringList order = byGroup.keys();
+    order.removeAll(QString());
+    std::sort(order.begin(), order.end(), [](const QString& a, const QString& b) { return a.toLower() < b.toLower(); });
+    if (byGroup.contains(QString()))
+        order << QString();  // "Sin grupo" al final
+    int at = firstIdx;
+    for (const QString& gname : order) {
+        const QList<QWidget*> list = byGroup.value(gname);
+        auto* header = new QWidget();
+        auto* hl = new QHBoxLayout(header);
+        hl->setContentsMargins(0, 6, 0, 0);
+        hl->addWidget(new QLabel(QString("<h3>%1 <span style='color:#9aa7c7'>(%2)</span></h3>").arg(gname.isEmpty() ? tr("Sin grupo") : gname.toHtmlEscaped()).arg(list.size()), header), 1);
+        if (!gname.isEmpty()) {
+            hl->addWidget(Sagiri::makeButton(header, tr("Renombrar"), false, [this, gname]() {
+                bool ok = false;
+                const QString nn = QInputDialog::getText(this, tr("Renombrar grupo"), tr("Nombre nuevo:"), QLineEdit::Normal, gname, &ok).trimmed();
+                if (ok && !nn.isEmpty() && nn != gname) {
+                    APPLICATION->instances()->renameGroup(gname, nn);
+                    rebuildLibrary();
+                }
+            }));
+            hl->addWidget(Sagiri::makeButton(header, tr("Quitar grupo"), false, [this, gname]() {
+                APPLICATION->instances()->deleteGroup(gname);
+                rebuildLibrary();
+            }));
+        }
+        auto* host = new QWidget();
+        auto* grid = new QGridLayout(host);
+        grid->setContentsMargins(0, 0, 0, 0);
+        grid->setSpacing(12);
+        grid->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        host->setProperty("cols", cols);
+        int n = 0;
+        for (QWidget* c : list) {
+            c->setParent(host);
+            grid->addWidget(c, n / cols, n % cols);
+            c->show();
+            ++n;
+        }
+        m_libLayout->insertWidget(at++, header);
+        m_libLayout->insertWidget(at++, host);
+    }
+    for (QWidget* w : hosts)
+        w->deleteLater();
+    for (QWidget* w : titles)
+        w->deleteLater();
+}
+
+// Exportar la instancia como modpack de Modrinth (.mrpack)
+void BloqueWindow::exportMrpack(const QString& id)
+{
+    auto* inst = APPLICATION->instances()->getInstanceById(id);
+    if (!inst)
+        return;
+    auto sp = inst->settings();
+    QDialog d(this);
+    d.setWindowTitle(tr("Exportar %1").arg(inst->name()));
+    d.resize(520, 330);
+    auto* v = new QVBoxLayout(&d);
+    v->setContentsMargins(18, 16, 18, 14);
+    v->setSpacing(10);
+    v->addWidget(new QLabel(tr("<h3>Exportar como modpack (.mrpack)</h3>"), &d));
+    auto* form = new QFormLayout();
+    form->setSpacing(10);
+    const QString savedName = sp->get("ExportName").toString();
+    auto* name = new QLineEdit(savedName.isEmpty() ? inst->name() : savedName, &d);
+    auto* version = new QLineEdit(sp->get("ExportVersion").toString(), &d);
+    auto* summary = new QLineEdit(sp->get("ExportSummary").toString(), &d);
+    form->addRow(tr("Nombre"), name);
+    form->addRow(tr("Version del pack"), version);
+    form->addRow(tr("Descripcion"), summary);
+    v->addLayout(form);
+    auto* optional = new Sagiri::UiCheckBox(tr("Incluir los mods desactivados como opcionales"), &d);
+    optional->setChecked(sp->get("ExportOptionalFiles").toBool());
+    v->addWidget(optional);
+    auto* info = new QLabel(tr("Se incluyen mods, configuraciones, texturas, shaders y opciones. No se incluyen mundos, registros ni capturas."), &d);
+    info->setWordWrap(true);
+    info->setStyleSheet("color:#9aa7c7;");
+    v->addWidget(info);
+    v->addStretch(1);
+    auto* bottom = new QHBoxLayout();
+    bottom->addStretch(1);
+    bottom->addWidget(Sagiri::makeButton(&d, tr("Cancelar"), false, [&d]() { d.reject(); }));
+    bottom->addWidget(Sagiri::makeButton(&d, tr("Exportar"), true, [&d, name]() {
+        if (!name->text().trimmed().isEmpty())
+            d.accept();
+    }, "download"));
+    v->addLayout(bottom);
+    for (auto* b : d.findChildren<QPushButton*>()) {
+        b->setAutoDefault(false);
+        b->setDefault(false);
+    }
+    if (d.exec() != QDialog::Accepted)
+        return;
+    const QString packName = name->text().trimmed();
+    const QString packVersion = version->text().trimmed().isEmpty() ? QString("1.0.0") : version->text().trimmed();
+    sp->set("ExportName", packName);
+    sp->set("ExportVersion", packVersion);
+    sp->set("ExportSummary", summary->text());
+    sp->set("ExportOptionalFiles", optional->isChecked());
+    QString safe = packName;
+    safe.replace(QRegularExpression("[\\\\/:*?\"<>|]"), "_");
+    const QString docs = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    QString out = QFileDialog::getSaveFileName(this, tr("Guardar modpack"), QDir(docs).filePath(safe + ".mrpack"), tr("Modpack de Modrinth") + " (*.mrpack)");
+    if (out.isEmpty())
+        return;
+    if (!out.endsWith(".mrpack", Qt::CaseInsensitive))
+        out += ".mrpack";
+    // solo se incluyen las carpetas utiles; todo lo demas (mundos, registros, capturas...) se deja fuera
+    const QString root = QDir(inst->gameRoot()).absolutePath() + "/";
+    auto filter = [root](const QFileInfo& fi) {
+        QString rel = fi.absoluteFilePath();
+        if (rel.startsWith(root))
+            rel = rel.mid(root.size());
+        if (rel.isEmpty())
+            return false;
+        static const QStringList allowed = { "mods", "config", "resourcepacks", "shaderpacks", "scripts", "kubejs", "defaultconfigs", "datapacks", "options.txt", "optionsof.txt", "servers.dat" };
+        return !allowed.contains(rel.section('/', 0, 0));
+    };
+    auto* task = new ModrinthPackExportTask(packName, packVersion, summary->text(), optional->isChecked(), inst, out, filter);
+    auto& hub = Sagiri::Downloads::get();
+    const int hubId = hub.begin(tr("Exportando %1").arg(packName), tr("Creando el modpack..."));
+    go(PageDownloads);
+    connect(task, &Task::progress, this, [hubId](qint64 a, qint64 b) { Sagiri::Downloads::get().update(hubId, a, b); });
+    connect(task, &Task::status, this, [hubId](const QString& s) { Sagiri::Downloads::get().update(hubId, -1, -1, s); });
+    connect(task, &Task::succeeded, this, [hubId, out]() { Sagiri::Downloads::get().finish(hubId, true, tr("Guardado en %1").arg(QDir::toNativeSeparators(out))); });
+    connect(task, &Task::failed, this, [hubId](const QString& reason) { Sagiri::Downloads::get().finish(hubId, false, reason); });
+    connect(task, &Task::succeeded, task, &QObject::deleteLater);
+    connect(task, &Task::failed, task, &QObject::deleteLater);
+    connect(task, &Task::aborted, task, &QObject::deleteLater);
+    task->start();
 }

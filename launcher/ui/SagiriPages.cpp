@@ -214,6 +214,8 @@ InstancePage::InstancePage(QWidget* parent) : QWidget(parent)
         QAction* worldsAct = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Mundos"));
         QAction* logsAct = menu.addAction(Sagiri::icon("news", Qt::white, 18), tr("Registro del juego"));
         QAction* selectAct = menu.addAction(Sagiri::icon("check", Qt::white, 18), tr("Seleccionar varios archivos"));
+        QAction* settingsAct = menu.addAction(Sagiri::icon("gear", Qt::white, 18), tr("Ajustes de la instancia"));
+        QAction* exportAct = menu.addAction(Sagiri::icon("download", Qt::white, 18), tr("Exportar como modpack (.mrpack)"));
         menu.addSeparator();
         QAction* openDir = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Abrir carpeta"));
         QAction* icon = menu.addAction(Sagiri::icon("image", Qt::white, 18), tr("Cambiar icono"));
@@ -234,6 +236,10 @@ InstancePage::InstancePage(QWidget* parent) : QWidget(parent)
             emit worldsRequested(m_id);
         } else if (chosen == logsAct) {
             emit logsRequested(m_id);
+        } else if (chosen == settingsAct) {
+            emit settingsRequested(m_id);
+        } else if (chosen == exportAct) {
+            emit exportRequested(m_id);
         } else if (chosen == selectAct) {
             if (m_selToggle)
                 m_selToggle->click();
@@ -3738,6 +3744,7 @@ void InstancePage::addExtras()
         }
         m_worldsBtn = Sagiri::makeButton(this, tr("Mundos"), false, [this]() { emit worldsRequested(m_id); }, "folder");
         m_logsBtn = Sagiri::makeButton(this, tr("Registro"), false, [this]() { emit logsRequested(m_id); }, "news");
+        auto* settingsBtn = Sagiri::makeButton(this, tr("Ajustes"), false, [this]() { emit settingsRequested(m_id); }, "gear");
         m_selToggle = Sagiri::makeButton(this, tr("Seleccionar"), false, [this]() {
             m_selecting = !m_selecting;
             if (m_selBar)
@@ -3749,10 +3756,12 @@ void InstancePage::addExtras()
             updateSelCount();
         }, "check");
         if (head) {
+            head->addWidget(settingsBtn);
             head->addWidget(m_worldsBtn);
             head->addWidget(m_logsBtn);
             head->addWidget(m_selToggle);
         } else {
+            settingsBtn->hide();
             m_worldsBtn->hide();
             m_logsBtn->hide();
             m_selToggle->hide();
