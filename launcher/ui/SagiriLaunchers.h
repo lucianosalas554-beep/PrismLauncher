@@ -38,4 +38,9 @@ QString linkModrinthProfile(const ExternalInstance& e);
 // Si la ruta es un enlace (junction o symlink), lo quita sin tocar los archivos originales.
 void unlinkIfLink(const QString& path);
 
+// Otras apps con instancias en una carpeta propia. Se vinculan igual que las de Modrinth (con linkModrinthProfile).
+QList<ExternalInstance> scanCurseForge();
+QList<ExternalInstance> scanATLauncher();
+QList<ExternalInstance> scanGDLauncher();
+
 }  // namespace Sagiri

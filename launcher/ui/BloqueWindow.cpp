@@ -6,6 +6,9 @@
 #include <QApplication>
 #include <QDialog>
 #include <QGuiApplication>
+#include <QSet>
+#include <QDataStream>
+#include <QTextBrowser>
 #include "modplatform/modrinth/ModrinthPackExportTask.h"
 #include "meta/Version.h"
 #include "meta/VersionList.h"
@@ -603,6 +606,26 @@ bool looksInstallable(const QString& f);
 
 bool BloqueWindow::eventFilter(QObject* obj, QEvent* e)
 {
+    if (e->type() == QEvent::MouseButtonRelease && m_pages && m_pages->currentIndex() == PageDiscover) {  // abrir el detalle de un resultado
+        auto* me = static_cast<QMouseEvent*>(e);
+        auto* w = qobject_cast<QWidget*>(obj);
+        if (me->button() == Qt::LeftButton && w && w->window() == this) {
+            bool onButton = false;
+            QWidget* row = nullptr;
+            for (QWidget* p = w; p; p = p->parentWidget()) {
+                if (qobject_cast<QAbstractButton*>(p))
+                    onButton = true;
+                if (!p->property("pid").toString().isEmpty()) {
+                    row = p;
+                    break;
+                }
+            }
+            if (row && !onButton) {
+                const QString src = row->property("psrc").toString(), pid = row->property("pid").toString(), ptype = row->property("ptype").toString();
+                QTimer::singleShot(0, this, [this, src, pid, ptype]() { openProjectDetail(src, pid, ptype); });
+            }
+        }
+    }
     // Arrastrar archivos: se atiende aqui para que funcione sobre cualquier parte de la ventana,
     // aunque el widget que esta debajo no acepte que le suelten cosas.
     if (e->type() == QEvent::DragEnter || e->type() == QEvent::DragMove || e->type() == QEvent::Drop) {
@@ -1286,7 +1309,7 @@ QWidget* BloqueWindow::makeSettings()
     auto* abl = new QVBoxLayout(ab);
     abl->setAlignment(Qt::AlignTop);
     abl->addWidget(new QLabel(tr("<h3>SagiriPrism</h3><p>Hecho sobre Prism Launcher (GPL-3.0). Uso personal.</p>")));
-    auto* verLabel = new QLabel(tr("<b>Version de SagiriPrism:</b> Actualizacion 10<br><span style='color:#9aa7c7'>Compilado el %1 a las %2</span>")
+    auto* verLabel = new QLabel(tr("<b>Version de SagiriPrism:</b> Actualizacion 11<br><span style='color:#9aa7c7'>Compilado el %1 a las %2</span>")
                                     .arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)),
                                 ab);
     verLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -1379,12 +1402,13 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     logoIcon->setPixmap(Sagiri::appIcon().pixmap(26, 26));
     m_logo = new QLabel("SagiriPrism", top);
     m_logo->setStyleSheet("font-size:18px;font-weight:800;padding:0;");
-    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 10 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
-    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 10 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
-    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 10 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
-    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 10 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
-    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 10 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
-    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 10 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 11 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 11 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 11 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 11 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 11 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 11 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 11 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
     th->addWidget(logoIcon);
     th->addWidget(m_logo);
     th->addSpacing(8);
@@ -1563,6 +1587,9 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     connect(m_instPage, &InstancePage::logsRequested, this, [this](const QString& id) { openLogs(id); });
     connect(m_instPage, &InstancePage::settingsRequested, this, [this](const QString& id) { openInstanceSettings(id); });
     connect(m_instPage, &InstancePage::exportRequested, this, [this](const QString& id) { exportMrpack(id); });
+    connect(m_instPage, &InstancePage::serversRequested, this, [this](const QString& id) { openServers(id); });
+    connect(m_instPage, &InstancePage::depsRequested, this, [this](const QString& id) { checkDependencies(id); });
+    connect(m_instPage, &InstancePage::versionsRequested, this, [this](const QString& id, const QString& path) { changeVersion(id, path); });
     connect(m_instPage, &InstancePage::toast, this, [this](const QString& t) { toast(t); });
     connect(m_skins, &SkinsPage::toast, this, [this](const QString& t) { toast(t); });
     connect(APPLICATION->instances(), &InstanceList::instancesChanged, this, [this]() { refresh(); });
@@ -2077,6 +2104,7 @@ void BloqueWindow::rebuildLibrary()
                 QAction* repair = menu.addAction(Sagiri::icon("refresh", Qt::white, 18), tr("Reparar"));
                 QAction* worldsAct = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Mundos"));
                 QAction* logsAct = menu.addAction(Sagiri::icon("news", Qt::white, 18), tr("Registro del juego"));
+                QAction* serversAct = menu.addAction(Sagiri::icon("store", Qt::white, 18), tr("Servidores"));
                 QAction* settingsAct = menu.addAction(Sagiri::icon("gear", Qt::white, 18), tr("Ajustes de la instancia"));
                 QAction* exportAct = menu.addAction(Sagiri::icon("download", Qt::white, 18), tr("Exportar como modpack (.mrpack)"));
                 QMenu* grpMenu = menu.addMenu(tr("Mover a grupo"));
@@ -2157,7 +2185,7 @@ QWidget* BloqueWindow::makeDiscover()
     const struct {
         const char* name;
         const char* type;
-    } cats[] = { { "Modpacks", "modpack" }, { "Mods", "mod" }, { "Paquetes de Recursos", "resourcepack" }, { "Shaders", "shader" } };
+    } cats[] = { { "Modpacks", "modpack" }, { "Mods", "mod" }, { "Paquetes de Recursos", "resourcepack" }, { "Shaders", "shader" }, { "Data Packs", "datapack" } };
     int i = 0;
     for (const auto& c : cats) {
         auto* b = new QPushButton(tr(c.name), w);
@@ -2353,7 +2381,12 @@ void BloqueWindow::loadDiscover(bool reset)
         g.append(f);
         facets.append(g);
     };
-    group("project_type:" + m_dType);
+    if (m_dType == "datapack") {  // los data packs de Modrinth son proyectos de tipo mod con la categoria datapack
+        group("project_type:mod");
+        group("categories:datapack");
+    } else {
+        group("project_type:" + m_dType);
+    }
     const QString ver = m_dVer->currentData().toString();
     if (!ver.isEmpty())
         group("versions:" + ver);
@@ -2405,7 +2438,12 @@ void BloqueWindow::loadDiscover(bool reset)
                     inst = pickInstance();
                 if (inst.isEmpty())
                     return;
-                checkThenInstall(inst, "mr:" + id, [this, id, type, inst, name]() { installProject(id, type, inst, name); });
+                checkThenInstall(inst, "mr:" + id, [this, id, type, inst, name]() {
+                    if (type == "datapack")
+                        installDatapack(id, inst, name);
+                    else
+                        installProject(id, type, inst, name);
+                });
             });
             markInstalledRow(rowW, (m_dSource == "curseforge" ? QString("cf:") : QString("mr:")) + id, type, id);
             Sagiri::fadeIn(rowW, qMin(shownRows++ * 30, 360));
@@ -3217,6 +3255,9 @@ void BloqueWindow::markInstalledRow(QFrame* row, const QString& key, const QStri
 {
     row->setProperty("pkey", key);
     row->setProperty("ptype", type);
+    row->setProperty("pid", id);  // al tocar el resultado se abre su pagina de detalle
+    row->setProperty("psrc", m_dSource);
+    row->setCursor(Qt::PointingHandCursor);
     if (type == "modpack") {  // ya hay una instancia de este modpack: se avisa, pero se puede instalar otra copia
         auto* list = APPLICATION->instances();
         for (int i = 0; i < list->count(); ++i) {
@@ -4670,4 +4711,1229 @@ void BloqueWindow::exportMrpack(const QString& id)
     connect(task, &Task::failed, task, &QObject::deleteLater);
     connect(task, &Task::aborted, task, &QObject::deleteLater);
     task->start();
+}
+
+// ------------------------------------------------------------------ tanda 4: detalle de proyectos, servidores y dependencias
+namespace {
+
+QString mdBody(QString body)  // las imagenes del markdown no se pueden mostrar: se quitan y se dejan los enlaces
+{
+    body.replace(QRegularExpression("!\\[[^\\]]*\\]\\([^)]*\\)"), QString());
+    body.replace(QRegularExpression("<img[^>]*>"), QString());
+    return body;
+}
+
+// ---- Pagina de detalle de un proyecto (completa con Modrinth, basica con CurseForge) y selector de versiones
+class ProjectDialog : public QDialog {
+   public:
+    struct Options {
+        QString source, id, type, mc, loader, currentVersionId;
+        bool replaceMode = false;
+        std::function<void(const QJsonObject&, const std::function<void(bool)>&)> installVersion;
+        std::function<void(const QString&)> installLatest;
+        std::function<void(const QString&, const QString&)> openOther;
+    };
+
+    ProjectDialog(const Options& o, QWidget* parent) : QDialog(parent), m_o(o)
+    {
+        setWindowTitle(QObject::tr("Proyecto"));
+        resize(920, 700);
+        auto* root = new QVBoxLayout(this);
+        root->setContentsMargins(18, 16, 18, 14);
+        root->setSpacing(10);
+        auto* head = new QHBoxLayout();
+        head->setSpacing(14);
+        m_icon = new QLabel(this);
+        m_icon->setFixedSize(84, 84);
+        m_icon->setAlignment(Qt::AlignCenter);
+        m_icon->setPixmap(Sagiri::icon("box", QColor(255, 255, 255, 150), 40).pixmap(40, 40));
+        m_icon->setStyleSheet("background:rgba(255,255,255,0.06);border-radius:16px;");
+        head->addWidget(m_icon, 0, Qt::AlignTop);
+        auto* col = new QVBoxLayout();
+        m_title = new QLabel(QObject::tr("Cargando..."), this);
+        m_title->setStyleSheet("font-size:20px;font-weight:700;");
+        m_title->setWordWrap(true);
+        m_desc = new QLabel(this);
+        m_desc->setWordWrap(true);
+        m_desc->setStyleSheet("color:#b9c2da;");
+        m_stats = new QLabel(this);
+        m_stats->setStyleSheet("color:#9aa7c7;");
+        m_stats->setWordWrap(true);
+        col->addWidget(m_title);
+        col->addWidget(m_desc);
+        col->addWidget(m_stats);
+        head->addLayout(col, 1);
+        auto* btns = new QVBoxLayout();
+        if (!m_o.replaceMode && m_o.installLatest)
+            btns->addWidget(Sagiri::makeButton(this, QObject::tr("Instalar"), true, [this]() { m_o.installLatest(m_titleText); }, "download"));
+        btns->addWidget(Sagiri::makeButton(this, QObject::tr("Abrir en la web"), false, [this]() {
+            if (!m_webUrl.isEmpty())
+                QDesktopServices::openUrl(QUrl(m_webUrl));
+        }, "store"));
+        btns->addStretch(1);
+        head->addLayout(btns);
+        root->addLayout(head);
+
+        auto* tabsRow = new QHBoxLayout();
+        auto* group = new QButtonGroup(this);
+        group->setExclusive(true);
+        m_stack = new QStackedWidget(this);
+        auto addTab = [&](const QString& title, QWidget* page) {
+            const int index = m_stack->addWidget(page);
+            auto* b = new QPushButton(title, this);
+            b->setCheckable(true);
+            b->setProperty("seg", true);
+            group->addButton(b);
+            tabsRow->addWidget(b);
+            connect(b, &QPushButton::clicked, this, [this, index]() { m_stack->setCurrentIndex(index); });
+            m_tabButtons << b;
+            return b;
+        };
+        m_body = new QTextBrowser(this);
+        m_body->setOpenExternalLinks(true);
+        addTab(QObject::tr("Descripcion"), m_body)->setChecked(true);
+        auto* galleryHost = new QWidget();
+        m_gallery = new QGridLayout(galleryHost);
+        m_gallery->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        m_gallery->setSpacing(10);
+        auto* gScroll = new QScrollArea(this);
+        gScroll->setWidgetResizable(true);
+        gScroll->setFrameShape(QFrame::NoFrame);
+        gScroll->setWidget(galleryHost);
+        addTab(QObject::tr("Galeria"), gScroll);
+        auto* verPage = new QWidget();
+        auto* vv = new QVBoxLayout(verPage);
+        vv->setContentsMargins(0, 8, 0, 0);
+        auto* filterRow = new QHBoxLayout();
+        m_compat = new Sagiri::UiCheckBox(QObject::tr("Solo las compatibles con mi instancia"), this);
+        m_compat->setChecked(!m_o.mc.isEmpty());
+        m_compat->setVisible(!m_o.mc.isEmpty());
+        connect(m_compat, &QCheckBox::toggled, this, [this]() { fillVersions(); });
+        filterRow->addWidget(m_compat);
+        filterRow->addStretch(1);
+        vv->addLayout(filterRow);
+        auto* verHost = new QWidget();
+        m_verList = new QVBoxLayout(verHost);
+        m_verList->setContentsMargins(0, 0, 4, 0);
+        m_verList->setSpacing(8);
+        auto* vScroll = new QScrollArea(this);
+        vScroll->setWidgetResizable(true);
+        vScroll->setFrameShape(QFrame::NoFrame);
+        vScroll->setWidget(verHost);
+        vv->addWidget(vScroll, 1);
+        addTab(QObject::tr("Versiones"), verPage);
+        auto* depHost = new QWidget();
+        m_depList = new QVBoxLayout(depHost);
+        m_depList->setContentsMargins(0, 8, 4, 0);
+        m_depList->setSpacing(8);
+        auto* dScroll = new QScrollArea(this);
+        dScroll->setWidgetResizable(true);
+        dScroll->setFrameShape(QFrame::NoFrame);
+        dScroll->setWidget(depHost);
+        addTab(QObject::tr("Dependencias"), dScroll);
+        tabsRow->addStretch(1);
+        auto* bottom = new QHBoxLayout();
+        bottom->addStretch(1);
+        bottom->addWidget(Sagiri::makeButton(this, QObject::tr("Cerrar"), false, [this]() { accept(); }));
+        if (!m_o.replaceMode)
+            root->addLayout(tabsRow);
+        root->addWidget(m_stack, 1);
+        root->addLayout(bottom);
+        if (m_o.replaceMode) {
+            m_stack->setCurrentIndex(2);
+            setWindowTitle(QObject::tr("Elegir otra version"));
+        }
+        for (auto* b : findChildren<QPushButton*>()) {
+            b->setAutoDefault(false);
+            b->setDefault(false);
+        }
+        if (m_o.source == "curseforge")
+            loadCurseForge();
+        else
+            loadModrinth();
+    }
+
+   private:
+    // ---- Modrinth
+    void loadModrinth()
+    {
+        Http::get().json(QUrl("https://api.modrinth.com/v2/project/" + m_o.id), this, [this](const QJsonDocument& d) {
+            const QJsonObject p = d.object();
+            if (p.isEmpty()) {
+                m_title->setText(QObject::tr("No pude cargar el proyecto (revisa tu conexion)."));
+                return;
+            }
+            m_titleText = p.value("title").toString();
+            m_title->setText(m_titleText);
+            m_desc->setText(p.value("description").toString());
+            QString lic = p.value("license").toObject().value("name").toString();
+            m_stats->setText(QObject::tr("%1 descargas  -  %2 seguidores  -  Licencia: %3")
+                                 .arg(shortNum(qint64(p.value("downloads").toDouble())), shortNum(qint64(p.value("followers").toDouble())), lic.isEmpty() ? QObject::tr("no indicada") : lic));
+            m_webUrl = "https://modrinth.com/" + p.value("project_type").toString("mod") + "/" + p.value("slug").toString();
+            const QString iconUrl = p.value("icon_url").toString();
+            if (!iconUrl.isEmpty())
+                Http::get().pixmap(QUrl(iconUrl), m_icon, [this](const QPixmap& pm) { m_icon->setPixmap(Sagiri::roundedPixmap(pm, 84, 84, 16)); });
+            m_body->setMarkdown(mdBody(p.value("body").toString()));
+            fillGallery(p.value("gallery").toArray());
+        });
+        Http::get().json(QUrl("https://api.modrinth.com/v2/project/" + m_o.id + "/version"), this, [this](const QJsonDocument& d) {
+            m_versions = d.array();
+            fillVersions();
+        });
+    }
+
+    bool isCompatible(const QJsonObject& v) const
+    {
+        bool okMc = m_o.mc.isEmpty(), okLoader = m_o.loader.isEmpty() || m_o.type != "mod";
+        for (const QJsonValue& g : v.value("game_versions").toArray()) {
+            if (g.toString() == m_o.mc)
+                okMc = true;
+        }
+        for (const QJsonValue& l : v.value("loaders").toArray()) {
+            const QString ls = l.toString();
+            if (ls == m_o.loader || (m_o.loader == "quilt" && ls == "fabric"))
+                okLoader = true;
+        }
+        return okMc && okLoader;
+    }
+
+    void fillGallery(const QJsonArray& gallery)
+    {
+        int n = 0;
+        for (const QJsonValue& gv : gallery) {
+            if (n >= 12)
+                break;
+            const QJsonObject g = gv.toObject();
+            const QString url = g.value("url").toString();
+            if (url.isEmpty())
+                continue;
+            auto* b = new QPushButton();
+            b->setFixedSize(212, 124);
+            b->setIconSize(QSize(200, 112));
+            b->setCursor(Qt::PointingHandCursor);
+            b->setToolTip(g.value("title").toString());
+            connect(b, &QPushButton::clicked, this, [url]() { QDesktopServices::openUrl(QUrl(url)); });
+            Http::get().pixmap(QUrl(url), b, [b](const QPixmap& pm) { b->setIcon(QIcon(pm.scaled(400, 224, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation))); });
+            m_gallery->addWidget(b, n / 3, n % 3);
+            ++n;
+        }
+        if (n == 0)
+            m_gallery->addWidget(new QLabel(QObject::tr("Este proyecto no tiene imagenes.")), 0, 0);
+    }
+
+    void fillVersions()
+    {
+        Sagiri::clearLayout(m_verList);
+        const bool onlyCompat = m_compat && m_compat->isChecked();
+        int shown = 0;
+        QJsonObject firstCompat;
+        for (const QJsonValue& vv : m_versions) {
+            const QJsonObject v = vv.toObject();
+            const bool compat = isCompatible(v);
+            if (compat && firstCompat.isEmpty())
+                firstCompat = v;
+            if ((onlyCompat && !compat) || shown >= 60)
+                continue;
+            auto* f = new Sagiri::GlassFrame();
+            f->setObjectName("card");
+            auto* h = new QHBoxLayout(f);
+            h->setContentsMargins(12, 10, 12, 10);
+            h->setSpacing(12);
+            auto* col = new QVBoxLayout();
+            col->setSpacing(4);
+            col->addWidget(new QLabel(QString("<b>%1</b>  <span style='color:#9aa7c7'>%2</span>").arg(v.value("version_number").toString().toHtmlEscaped(), v.value("name").toString().toHtmlEscaped()), f));
+            auto* chips = new QHBoxLayout();
+            chips->setSpacing(6);
+            const QString vt = v.value("version_type").toString();
+            auto* typeChip = new QLabel(vt == "release" ? QObject::tr("Estable") : (vt == "beta" ? QObject::tr("Beta") : QObject::tr("Alpha")), f);
+            typeChip->setProperty("chip", true);
+            chips->addWidget(typeChip);
+            QStringList lds, gvs;
+            for (const QJsonValue& l : v.value("loaders").toArray())
+                lds << l.toString();
+            const QJsonArray gva = v.value("game_versions").toArray();
+            for (int i = 0; i < gva.size() && i < 4; ++i)
+                gvs << gva.at(i).toString();
+            auto* ldChip = new QLabel(lds.join(", "), f);
+            ldChip->setProperty("chip", true);
+            chips->addWidget(ldChip);
+            auto* gvChip = new QLabel(gvs.join(", ") + (gva.size() > 4 ? QString(" +%1").arg(gva.size() - 4) : QString()), f);
+            gvChip->setProperty("chip", true);
+            chips->addWidget(gvChip);
+            if (!compat && !m_o.mc.isEmpty()) {
+                auto* inc = new QLabel(QObject::tr("No compatible"), f);
+                inc->setStyleSheet("color:#ff8a80;");
+                chips->addWidget(inc);
+            }
+            chips->addStretch(1);
+            col->addLayout(chips);
+            h->addLayout(col, 1);
+            auto* meta = new QLabel(QObject::tr("%1  -  %2 descargas").arg(agoText(v.value("date_published").toString()), shortNum(qint64(v.value("downloads").toDouble()))), f);
+            meta->setStyleSheet("color:#9aa7c7;");
+            h->addWidget(meta);
+            h->addWidget(Sagiri::makeButton(f, QObject::tr("Cambios"), false, [this, v]() { showChangelog(v); }));
+            if (m_o.installVersion) {
+                const bool current = !m_o.currentVersionId.isEmpty() && v.value("id").toString() == m_o.currentVersionId;
+                auto* ib = Sagiri::makeButton(f, current ? QObject::tr("Instalada") : (m_o.replaceMode ? QObject::tr("Usar esta") : QObject::tr("Instalar")), !current, []() {}, "download");
+                ib->setEnabled(!current);
+                QPointer<QPushButton> guard(ib);
+                connect(ib, &QPushButton::clicked, this, [this, v, guard]() {
+                    if (!guard)
+                        return;
+                    guard->setEnabled(false);
+                    guard->setText(QObject::tr("Instalando..."));
+                    m_o.installVersion(v, [this, guard](bool ok) {
+                        if (!guard)
+                            return;
+                        guard->setText(ok ? QObject::tr("Instalada") : QObject::tr("Reintentar"));
+                        guard->setEnabled(!ok);
+                        if (ok && m_o.replaceMode)
+                            accept();
+                    });
+                });
+                h->addWidget(ib);
+            }
+            m_verList->addWidget(f);
+            ++shown;
+        }
+        if (shown == 0) {
+            auto* none = new QLabel(m_versions.isEmpty() ? QObject::tr("Cargando versiones...") : QObject::tr("No hay versiones compatibles con tu instancia (prueba a quitar el filtro)."));
+            none->setStyleSheet("color:#9aa7c7;");
+            m_verList->addWidget(none);
+        }
+        m_verList->addStretch(1);
+        if (!m_depsBuilt && !m_versions.isEmpty()) {
+            m_depsBuilt = true;
+            buildDeps(firstCompat.isEmpty() ? m_versions.first().toObject() : firstCompat);
+        }
+    }
+
+    void showChangelog(const QJsonObject& v)
+    {
+        QDialog d(this);
+        d.setWindowTitle(QObject::tr("Cambios de %1").arg(v.value("version_number").toString()));
+        d.resize(640, 460);
+        auto* l = new QVBoxLayout(&d);
+        auto* tb = new QTextBrowser(&d);
+        tb->setOpenExternalLinks(true);
+        const QString log = v.value("changelog").toString();
+        tb->setMarkdown(log.isEmpty() ? QObject::tr("Esta version no tiene notas.") : mdBody(log));
+        l->addWidget(tb, 1);
+        l->addWidget(Sagiri::makeButton(&d, QObject::tr("Cerrar"), false, [&d]() { d.accept(); }), 0, Qt::AlignRight);
+        d.exec();
+    }
+
+    void buildDeps(const QJsonObject& v)
+    {
+        QStringList ids;
+        QHash<QString, QString> types;
+        for (const QJsonValue& dv : v.value("dependencies").toArray()) {
+            const QJsonObject d = dv.toObject();
+            const QString pid = d.value("project_id").toString();
+            if (pid.isEmpty())
+                continue;
+            ids << pid;
+            types[pid] = d.value("dependency_type").toString();
+        }
+        if (ids.isEmpty()) {
+            auto* none = new QLabel(QObject::tr("La version mas reciente compatible no necesita otros proyectos."));
+            none->setStyleSheet("color:#9aa7c7;");
+            m_depList->addWidget(none);
+            m_depList->addStretch(1);
+            return;
+        }
+        QJsonArray arr;
+        for (const QString& i : ids)
+            arr.append(i);
+        QUrl url("https://api.modrinth.com/v2/projects");
+        QUrlQuery q;
+        q.addQueryItem("ids", QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact)));
+        url.setQuery(q);
+        Http::get().json(url, this, [this, types](const QJsonDocument& d) {
+            for (const QJsonValue& pv : d.array()) {
+                const QJsonObject p = pv.toObject();
+                const QString pid = p.value("id").toString(), t = types.value(pid);
+                auto* f = new Sagiri::GlassFrame();
+                f->setObjectName("card");
+                auto* h = new QHBoxLayout(f);
+                h->setContentsMargins(12, 10, 12, 10);
+                auto* ic = new QLabel(f);
+                ic->setFixedSize(44, 44);
+                ic->setStyleSheet("background:rgba(255,255,255,0.06);border-radius:10px;");
+                const QString iu = p.value("icon_url").toString();
+                if (!iu.isEmpty())
+                    Http::get().pixmap(QUrl(iu), ic, [ic](const QPixmap& pm) { ic->setPixmap(Sagiri::roundedPixmap(pm, 44, 44, 10)); });
+                h->addWidget(ic);
+                auto* col = new QVBoxLayout();
+                col->addWidget(new QLabel(QString("<b>%1</b>").arg(p.value("title").toString().toHtmlEscaped()), f));
+                auto* tl = new QLabel(t == "required" ? QObject::tr("Obligatoria") : (t == "optional" ? QObject::tr("Opcional") : (t == "incompatible" ? QObject::tr("Incompatible") : t)), f);
+                tl->setStyleSheet(t == "required" ? "color:#ffd166;" : (t == "incompatible" ? "color:#ff8a80;" : "color:#9aa7c7;"));
+                col->addWidget(tl);
+                h->addLayout(col, 1);
+                if (m_o.openOther)
+                    h->addWidget(Sagiri::makeButton(f, QObject::tr("Ver"), false, [this, pid]() { m_o.openOther("modrinth", pid); }));
+                m_depList->addWidget(f);
+            }
+            m_depList->addStretch(1);
+        });
+    }
+
+    // ---- CurseForge (basico: descripcion corta, imagenes y lista de archivos)
+    void cfGet(const QString& path, const std::function<void(const QJsonObject&)>& cb)
+    {
+        QNetworkRequest req(QUrl("https://api.curseforge.com" + path));
+        req.setRawHeader("x-api-key", APPLICATION->getFlameAPIKey().toUtf8());
+        req.setRawHeader("Accept", "application/json");
+        auto* reply = m_nam.get(req);
+        connect(reply, &QNetworkReply::finished, this, [reply, cb]() {
+            cb(QJsonDocument::fromJson(reply->readAll()).object());
+            reply->deleteLater();
+        });
+    }
+
+    void loadCurseForge()
+    {
+        cfGet("/v1/mods/" + m_o.id, [this](const QJsonObject& o) {
+            const QJsonObject p = o.value("data").toObject();
+            if (p.isEmpty()) {
+                m_title->setText(QObject::tr("No pude cargar el proyecto (hace falta la clave de CurseForge)."));
+                return;
+            }
+            m_titleText = p.value("name").toString();
+            m_title->setText(m_titleText);
+            m_desc->setText(p.value("summary").toString());
+            m_stats->setText(QObject::tr("%1 descargas  -  CurseForge").arg(shortNum(qint64(p.value("downloadCount").toDouble()))));
+            m_webUrl = p.value("links").toObject().value("websiteUrl").toString();
+            const QString iconUrl = p.value("logo").toObject().value("url").toString();
+            if (!iconUrl.isEmpty())
+                Http::get().pixmap(QUrl(iconUrl), m_icon, [this](const QPixmap& pm) { m_icon->setPixmap(Sagiri::roundedPixmap(pm, 84, 84, 16)); });
+            m_body->setPlainText(p.value("summary").toString() + "\n\n" + QObject::tr("La descripcion completa esta en la pagina web del proyecto."));
+            QJsonArray shots;
+            for (const QJsonValue& sv : p.value("screenshots").toArray()) {
+                QJsonObject g;
+                g["url"] = sv.toObject().value("url").toString();
+                g["title"] = sv.toObject().value("title").toString();
+                shots.append(g);
+            }
+            fillGallery(shots);
+        });
+        cfGet("/v1/mods/" + m_o.id + "/files?pageSize=40", [this](const QJsonObject& o) {
+            Sagiri::clearLayout(m_verList);
+            for (const QJsonValue& fv : o.value("data").toArray()) {
+                const QJsonObject f = fv.toObject();
+                auto* card = new Sagiri::GlassFrame();
+                card->setObjectName("card");
+                auto* h = new QHBoxLayout(card);
+                h->setContentsMargins(12, 10, 12, 10);
+                QStringList gv;
+                for (const QJsonValue& g : f.value("gameVersions").toArray())
+                    gv << g.toString();
+                h->addWidget(new QLabel(QString("<b>%1</b><br><span style='color:#9aa7c7'>%2</span>").arg(f.value("displayName").toString().toHtmlEscaped(), gv.join(", ").toHtmlEscaped()), card), 1);
+                h->addWidget(new QLabel(agoText(f.value("fileDate").toString()), card));
+                m_verList->addWidget(card);
+            }
+            auto* note = new QLabel(QObject::tr("Con CurseForge se instala siempre la version mas reciente compatible (boton Instalar)."));
+            note->setStyleSheet("color:#9aa7c7;");
+            m_verList->addWidget(note);
+            m_verList->addStretch(1);
+        });
+    }
+
+    Options m_o;
+    QLabel *m_icon = nullptr, *m_title = nullptr, *m_desc = nullptr, *m_stats = nullptr;
+    QStackedWidget* m_stack = nullptr;
+    QTextBrowser* m_body = nullptr;
+    QGridLayout* m_gallery = nullptr;
+    QVBoxLayout *m_verList = nullptr, *m_depList = nullptr;
+    QCheckBox* m_compat = nullptr;
+    QList<QPushButton*> m_tabButtons;
+    QJsonArray m_versions;
+    QString m_titleText, m_webUrl;
+    bool m_depsBuilt = false;
+    QNetworkAccessManager m_nam;
+};
+
+// ---- servers.dat (NBT sin comprimir): lectura y escritura minimas, sin librerias extra
+struct ServerEntry {
+    QString name, ip, icon;
+    bool hasAccept = false;
+    qint8 accept = 0;
+};
+
+QString nbtString(QDataStream& in)
+{
+    quint16 n = 0;
+    in >> n;
+    QByteArray b(n, 0);
+    if (n)
+        in.readRawData(b.data(), n);
+    return QString::fromUtf8(b);
+}
+
+void nbtSkip(QDataStream& in, int type)
+{
+    switch (type) {
+        case 1:
+            in.skipRawData(1);
+            break;
+        case 2:
+            in.skipRawData(2);
+            break;
+        case 3:
+        case 5:
+            in.skipRawData(4);
+            break;
+        case 4:
+        case 6:
+            in.skipRawData(8);
+            break;
+        case 7: {
+            qint32 n = 0;
+            in >> n;
+            in.skipRawData(n);
+            break;
+        }
+        case 8: {
+            quint16 n = 0;
+            in >> n;
+            in.skipRawData(n);
+            break;
+        }
+        case 9: {
+            qint8 t = 0;
+            qint32 n = 0;
+            in >> t >> n;
+            for (int i = 0; i < n && in.status() == QDataStream::Ok; ++i)
+                nbtSkip(in, t);
+            break;
+        }
+        case 10: {
+            while (in.status() == QDataStream::Ok) {
+                qint8 t = 0;
+                in >> t;
+                if (t == 0)
+                    break;
+                nbtString(in);
+                nbtSkip(in, t);
+            }
+            break;
+        }
+        case 11: {
+            qint32 n = 0;
+            in >> n;
+            in.skipRawData(n * 4);
+            break;
+        }
+        case 12: {
+            qint32 n = 0;
+            in >> n;
+            in.skipRawData(n * 8);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+QList<ServerEntry> readServersDat(const QString& path)
+{
+    QList<ServerEntry> out;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return out;
+    const QByteArray data = f.readAll();
+    QDataStream in(data);
+    in.setByteOrder(QDataStream::BigEndian);
+    qint8 t = 0;
+    in >> t;
+    if (t != 10)
+        return out;
+    nbtString(in);
+    while (in.status() == QDataStream::Ok) {
+        in >> t;
+        if (t == 0)
+            break;
+        const QString key = nbtString(in);
+        if (key == "servers" && t == 9) {
+            qint8 et = 0;
+            qint32 n = 0;
+            in >> et >> n;
+            for (int i = 0; i < n && in.status() == QDataStream::Ok; ++i) {
+                if (et != 10) {
+                    nbtSkip(in, et);
+                    continue;
+                }
+                ServerEntry e;
+                while (in.status() == QDataStream::Ok) {
+                    qint8 ft = 0;
+                    in >> ft;
+                    if (ft == 0)
+                        break;
+                    const QString fk = nbtString(in);
+                    if (ft == 8 && fk == "name")
+                        e.name = nbtString(in);
+                    else if (ft == 8 && fk == "ip")
+                        e.ip = nbtString(in);
+                    else if (ft == 8 && fk == "icon")
+                        e.icon = nbtString(in);
+                    else if (ft == 1 && fk == "acceptTextures") {
+                        qint8 b = 0;
+                        in >> b;
+                        e.accept = b;
+                        e.hasAccept = true;
+                    } else
+                        nbtSkip(in, ft);
+                }
+                out << e;
+            }
+        } else {
+            nbtSkip(in, t);
+        }
+    }
+    return out;
+}
+
+bool writeServersDat(const QString& path, const QList<ServerEntry>& list)
+{
+    QByteArray out;
+    QDataStream o(&out, QIODevice::WriteOnly);
+    o.setByteOrder(QDataStream::BigEndian);
+    auto wstr = [&o](const QString& s) {
+        const QByteArray b = s.toUtf8();
+        o << quint16(b.size());
+        o.writeRawData(b.constData(), b.size());
+    };
+    o << qint8(10);
+    wstr(QString());
+    o << qint8(9);
+    wstr("servers");
+    o << qint8(10) << qint32(list.size());
+    for (const ServerEntry& e : list) {
+        o << qint8(8);
+        wstr("name");
+        wstr(e.name);
+        o << qint8(8);
+        wstr("ip");
+        wstr(e.ip);
+        if (!e.icon.isEmpty()) {
+            o << qint8(8);
+            wstr("icon");
+            wstr(e.icon);
+        }
+        if (e.hasAccept) {
+            o << qint8(1);
+            wstr("acceptTextures");
+            o << qint8(e.accept);
+        }
+        o << qint8(0);
+    }
+    o << qint8(0);
+    if (QFileInfo::exists(path)) {
+        QFile::remove(path + "_old");
+        QFile::copy(path, path + "_old");  // copia de seguridad como hace el juego
+    }
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly))
+        return false;
+    f.write(out);
+    return true;
+}
+
+// ---- Servidores de una instancia: lista, estado en vivo, entrar con un clic, anadir y borrar
+class ServersDialog : public QDialog {
+   public:
+    ServersDialog(const QString& instId, QWidget* parent, std::function<void(const QString&, const QString&)> join) : QDialog(parent), m_instId(instId), m_join(std::move(join))
+    {
+        auto* inst = APPLICATION->instances()->getInstanceById(instId);
+        m_path = inst ? QDir(inst->gameRoot()).filePath("servers.dat") : QString();
+        m_running = inst && inst->isRunning();
+        setWindowTitle(QObject::tr("Servidores de %1").arg(inst ? inst->name() : QString()));
+        resize(760, 560);
+        auto* root = new QVBoxLayout(this);
+        root->setContentsMargins(18, 16, 18, 14);
+        root->setSpacing(10);
+        auto* top = new QHBoxLayout();
+        top->addWidget(new QLabel(QObject::tr("<h2>Servidores</h2>"), this), 1);
+        top->addWidget(Sagiri::makeButton(this, QObject::tr("Anadir servidor"), true, [this]() { addServer(); }, "plus"));
+        top->addWidget(Sagiri::makeButton(this, QObject::tr("Actualizar estado"), false, [this]() { rebuild(); }, "refresh"));
+        top->addWidget(Sagiri::makeButton(this, QObject::tr("Cerrar"), false, [this]() { accept(); }));
+        root->addLayout(top);
+        m_note = new QLabel(this);
+        m_note->setStyleSheet("color:#9aa7c7;");
+        m_note->setWordWrap(true);
+        root->addWidget(m_note);
+        auto* host = new QWidget();
+        m_list = new QVBoxLayout(host);
+        m_list->setContentsMargins(0, 0, 4, 0);
+        m_list->setSpacing(8);
+        auto* scroll = new QScrollArea(this);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidget(host);
+        root->addWidget(scroll, 1);
+        for (auto* b : findChildren<QPushButton*>()) {
+            b->setAutoDefault(false);
+            b->setDefault(false);
+        }
+        m_servers = readServersDat(m_path);
+        rebuild();
+    }
+
+   private:
+    void save()
+    {
+        if (m_running) {
+            QMessageBox::warning(this, QObject::tr("Servidores"), QObject::tr("Cierra el juego antes de cambiar la lista: lo sobrescribiria al salir."));
+            return;
+        }
+        if (!writeServersDat(m_path, m_servers))
+            QMessageBox::warning(this, QObject::tr("Servidores"), QObject::tr("No pude guardar servers.dat."));
+    }
+
+    void addServer()
+    {
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, QObject::tr("Anadir servidor"), QObject::tr("Nombre:"), QLineEdit::Normal, QString(), &ok).trimmed();
+        if (!ok || name.isEmpty())
+            return;
+        const QString ip = QInputDialog::getText(this, QObject::tr("Anadir servidor"), QObject::tr("Direccion (ejemplo: mc.ejemplo.com):"), QLineEdit::Normal, QString(), &ok).trimmed();
+        if (!ok || ip.isEmpty())
+            return;
+        ServerEntry e;
+        e.name = name;
+        e.ip = ip;
+        m_servers << e;
+        save();
+        rebuild();
+    }
+
+    void rebuild()
+    {
+        Sagiri::clearLayout(m_list);
+        m_note->setText(m_running ? QObject::tr("El juego esta abierto: puedes ver y entrar, pero no cambiar la lista hasta cerrarlo.")
+                                  : QObject::tr("El estado se consulta en mcsrvstat.us (servicio publico). Entrar a un servidor necesita Minecraft 1.20 o mas nuevo."));
+        for (int i = 0; i < m_servers.size(); ++i) {
+            const ServerEntry e = m_servers.at(i);
+            auto* f = new Sagiri::GlassFrame();
+            f->setObjectName("card");
+            auto* h = new QHBoxLayout(f);
+            h->setContentsMargins(12, 10, 12, 10);
+            h->setSpacing(12);
+            auto* ic = new QLabel(f);
+            ic->setFixedSize(56, 56);
+            ic->setAlignment(Qt::AlignCenter);
+            ic->setStyleSheet("background:rgba(255,255,255,0.07);border-radius:10px;");
+            QPixmap pm;
+            if (!e.icon.isEmpty() && pm.loadFromData(QByteArray::fromBase64(e.icon.toLatin1())))
+                ic->setPixmap(Sagiri::roundedPixmap(pm, 56, 56, 10));
+            else
+                ic->setPixmap(Sagiri::icon("store", QColor(255, 255, 255, 150), 26).pixmap(26, 26));
+            h->addWidget(ic);
+            auto* col = new QVBoxLayout();
+            col->setSpacing(3);
+            col->addWidget(new QLabel(QString("<b>%1</b>  <span style='color:#9aa7c7'>%2</span>").arg(e.name.toHtmlEscaped(), e.ip.toHtmlEscaped()), f));
+            auto* status = new QLabel(QObject::tr("Consultando..."), f);
+            status->setStyleSheet("color:#9aa7c7;");
+            status->setWordWrap(true);
+            col->addWidget(status);
+            h->addLayout(col, 1);
+            QPointer<QLabel> sg(status), icg(ic);
+            Http::get().json(QUrl("https://api.mcsrvstat.us/3/" + QString::fromLatin1(QUrl::toPercentEncoding(e.ip))), this, [sg, icg](const QJsonDocument& d) {
+                if (!sg)
+                    return;
+                const QJsonObject o = d.object();
+                if (o.isEmpty()) {
+                    sg->setText(QObject::tr("No pude consultar el estado."));
+                    return;
+                }
+                if (!o.value("online").toBool()) {
+                    sg->setText("<span style='color:#ff8a80'>" + QObject::tr("Apagado o inaccesible") + "</span>");
+                    return;
+                }
+                const QJsonObject pl = o.value("players").toObject();
+                const QJsonArray clean = o.value("motd").toObject().value("clean").toArray();
+                const QString motd = clean.isEmpty() ? QString() : clean.at(0).toString().trimmed();
+                sg->setText(QString("<span style='color:#22c55e'>%1</span>  -  %2/%3  -  %4  -  %5")
+                                .arg(QObject::tr("En linea"), QString::number(pl.value("online").toInt()), QString::number(pl.value("max").toInt()),
+                                     o.value("version").toString().toHtmlEscaped(), motd.toHtmlEscaped()));
+                const QString icon = o.value("icon").toString();
+                if (icg && icon.startsWith("data:image")) {
+                    QPixmap p2;
+                    if (p2.loadFromData(QByteArray::fromBase64(icon.mid(icon.indexOf(',') + 1).toLatin1())))
+                        icg->setPixmap(Sagiri::roundedPixmap(p2, 56, 56, 10));
+                }
+            });
+            const QString ip = e.ip;
+            h->addWidget(Sagiri::makeButton(f, QObject::tr("Jugar"), true, [this, ip]() {
+                if (m_join)
+                    m_join(m_instId, ip);
+                accept();
+            }, "play"));
+            h->addWidget(Sagiri::makeButton(f, QObject::tr("Borrar"), false, [this, i]() {
+                if (QMessageBox::question(this, QObject::tr("Borrar servidor"), QObject::tr("¿Quitar \"%1\" de la lista?").arg(m_servers.at(i).name)) != QMessageBox::Yes)
+                    return;
+                m_servers.removeAt(i);
+                save();
+                rebuild();
+            }));
+            m_list->addWidget(f);
+        }
+        if (m_servers.isEmpty()) {
+            auto* none = new QLabel(QObject::tr("Esta instancia no tiene servidores guardados."));
+            none->setStyleSheet("color:#9aa7c7;");
+            m_list->addWidget(none);
+        }
+        m_list->addStretch(1);
+        for (auto* b : findChildren<QPushButton*>()) {
+            b->setAutoDefault(false);
+            b->setDefault(false);
+        }
+    }
+
+    QString m_instId, m_path;
+    bool m_running = false;
+    std::function<void(const QString&, const QString&)> m_join;
+    QList<ServerEntry> m_servers;
+    QVBoxLayout* m_list = nullptr;
+    QLabel* m_note = nullptr;
+};
+
+// ---- Dependencias de los mods (lee fabric.mod.json, quilt.mod.json y mods.toml)
+struct ModInfo {
+    QString file, id;
+    QStringList provides, required, breaks;
+};
+
+struct DepIssue {
+    QString mod, dep;
+    bool conflict = false;
+};
+
+ModInfo readModInfo(const QString& path)
+{
+    ModInfo m;
+    m.file = QFileInfo(path).fileName();
+    MMCZip::ArchiveReader zip(path);
+    auto idOf = [](const QJsonValue& v) { return v.isString() ? v.toString() : v.toObject().value("id").toString(); };
+    if (auto fab = zip.readFile("fabric.mod.json")) {
+        const QJsonObject o = QJsonDocument::fromJson(*fab).object();
+        m.id = o.value("id").toString();
+        for (const QJsonValue& v : o.value("provides").toArray())
+            m.provides << idOf(v);
+        const QJsonObject dep = o.value("depends").toObject();
+        for (auto it = dep.begin(); it != dep.end(); ++it)
+            m.required << it.key();
+        const QJsonObject br = o.value("breaks").toObject();
+        for (auto it = br.begin(); it != br.end(); ++it)
+            m.breaks << it.key();
+        return m;
+    }
+    if (auto qd = zip.readFile("quilt.mod.json")) {
+        const QJsonObject q = QJsonDocument::fromJson(*qd).object().value("quilt_loader").toObject();
+        m.id = q.value("id").toString();
+        for (const QJsonValue& v : q.value("provides").toArray())
+            m.provides << idOf(v);
+        for (const QJsonValue& v : q.value("depends").toArray()) {
+            if (v.isObject() && v.toObject().value("optional").toBool())
+                continue;
+            m.required << idOf(v);
+        }
+        for (const QJsonValue& v : q.value("breaks").toArray())
+            m.breaks << idOf(v);
+        return m;
+    }
+    for (const char* name : { "META-INF/neoforge.mods.toml", "META-INF/mods.toml" }) {
+        auto t = zip.readFile(name);
+        if (!t)
+            continue;
+        QString sec, depId, depType;
+        bool depMandatory = false, haveMandatory = false;
+        auto flushDep = [&]() {
+            if (sec.startsWith("dependencies") && !depId.isEmpty()) {
+                const bool req = haveMandatory ? depMandatory : (depType.isEmpty() || depType == "required");
+                if (req)
+                    m.required << depId;
+            }
+            depId.clear();
+            depType.clear();
+            depMandatory = false;
+            haveMandatory = false;
+        };
+        for (QString l : QString::fromUtf8(*t).split('\n')) {
+            l = l.trimmed();
+            if (l.isEmpty() || l.startsWith('#'))
+                continue;
+            if (l.startsWith('[')) {
+                flushDep();
+                const bool dbl = l.startsWith("[[");
+                sec = l.mid(dbl ? 2 : 1, l.indexOf(']') - (dbl ? 2 : 1)).trimmed();
+                continue;
+            }
+            const int eq = l.indexOf('=');
+            if (eq < 0)
+                continue;
+            const QString k = l.left(eq).trimmed();
+            QString v = l.mid(eq + 1).trimmed();
+            if (v.startsWith('"')) {
+                v = v.mid(1);
+                const int q = v.indexOf('"');
+                if (q >= 0)
+                    v = v.left(q);
+            }
+            if (sec == "mods") {
+                if (k == "modId") {
+                    if (m.id.isEmpty())
+                        m.id = v;
+                    else
+                        m.provides << v;
+                }
+            } else if (sec.startsWith("dependencies")) {
+                if (k == "modId")
+                    depId = v;
+                else if (k == "mandatory") {
+                    haveMandatory = true;
+                    depMandatory = (v == "true");
+                } else if (k == "type")
+                    depType = v;
+            }
+        }
+        flushDep();
+        break;
+    }
+    return m;
+}
+
+QList<DepIssue> analyzeMods(const QList<ModInfo>& mods)
+{
+    QSet<QString> have;
+    for (const ModInfo& m : mods) {
+        if (!m.id.isEmpty())
+            have.insert(m.id);
+        for (const QString& p : m.provides)
+            have.insert(p);
+    }
+    static const QSet<QString> builtin = { "minecraft", "java", "fabricloader", "fabric-loader", "forge", "neoforge", "neoforged", "quilt_loader",
+                                           "quilt-loader", "javafml", "lowcodefml", "mixinextras", "quilt_base" };
+    const bool fabricApi = have.contains("fabric-api") || have.contains("fabric");
+    QList<DepIssue> out;
+    for (const ModInfo& m : mods) {
+        for (const QString& d : m.required) {
+            if (d.isEmpty() || builtin.contains(d) || have.contains(d))
+                continue;
+            if (fabricApi && d.startsWith("fabric"))
+                continue;  // los modulos de Fabric API vienen dentro de fabric-api
+            out.append(DepIssue{ m.file, d, false });
+        }
+        for (const QString& b : m.breaks) {
+            if (have.contains(b))
+                out.append(DepIssue{ m.file, b, true });
+        }
+    }
+    return out;
+}
+
+class DepsDialog : public QDialog {
+   public:
+    DepsDialog(int total, const QList<DepIssue>& issues, QWidget* parent, std::function<void(const QString&)> install) : QDialog(parent), m_install(std::move(install))
+    {
+        setWindowTitle(QObject::tr("Dependencias de los mods"));
+        resize(720, 520);
+        auto* root = new QVBoxLayout(this);
+        root->setContentsMargins(18, 16, 18, 14);
+        root->setSpacing(10);
+        int missing = 0, conflicts = 0;
+        for (const DepIssue& i : issues) {
+            if (i.conflict)
+                ++conflicts;
+            else
+                ++missing;
+        }
+        root->addWidget(new QLabel(QObject::tr("<h2>Revision de dependencias</h2>"), this));
+        auto* sum = new QLabel(issues.isEmpty() ? QObject::tr("Revise %1 mods: no encontre problemas.").arg(total)
+                                                : QObject::tr("Revise %1 mods: faltan %2 dependencias y hay %3 choques.").arg(total).arg(missing).arg(conflicts),
+                               this);
+        sum->setStyleSheet(issues.isEmpty() ? "color:#22c55e;" : "color:#ffd166;");
+        root->addWidget(sum);
+        auto* note = new QLabel(QObject::tr("Es una revision aproximada: algunos mods traen sus librerias adentro y pueden salir como falsos avisos."), this);
+        note->setStyleSheet("color:#9aa7c7;");
+        note->setWordWrap(true);
+        root->addWidget(note);
+        auto* host = new QWidget();
+        auto* list = new QVBoxLayout(host);
+        list->setContentsMargins(0, 0, 4, 0);
+        list->setSpacing(8);
+        for (const DepIssue& i : issues) {
+            auto* f = new Sagiri::GlassFrame();
+            f->setObjectName("card");
+            auto* h = new QHBoxLayout(f);
+            h->setContentsMargins(12, 10, 12, 10);
+            h->addWidget(new QLabel(i.conflict ? QObject::tr("<b>%1</b><br><span style='color:#ff8a80'>choca con \"%2\", que tambien esta instalado</span>").arg(i.mod.toHtmlEscaped(), i.dep.toHtmlEscaped())
+                                               : QObject::tr("<b>%1</b><br><span style='color:#ffd166'>necesita \"%2\", que no esta instalado</span>").arg(i.mod.toHtmlEscaped(), i.dep.toHtmlEscaped()),
+                                    f),
+                         1);
+            if (!i.conflict && m_install) {
+                const QString dep = i.dep;
+                h->addWidget(Sagiri::makeButton(f, QObject::tr("Buscar e instalar"), true, [this, dep]() { m_install(dep); }, "download"));
+            }
+            list->addWidget(f);
+        }
+        list->addStretch(1);
+        auto* scroll = new QScrollArea(this);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidget(host);
+        root->addWidget(scroll, 1);
+        auto* bottom = new QHBoxLayout();
+        bottom->addStretch(1);
+        bottom->addWidget(Sagiri::makeButton(this, QObject::tr("Cerrar"), false, [this]() { accept(); }));
+        root->addLayout(bottom);
+        for (auto* b : findChildren<QPushButton*>()) {
+            b->setAutoDefault(false);
+            b->setDefault(false);
+        }
+    }
+
+   private:
+    std::function<void(const QString&)> m_install;
+};
+
+}  // namespace
+
+void BloqueWindow::openProjectDetail(const QString& source, const QString& id, const QString& type)
+{
+    ProjectDialog::Options o;
+    o.source = source.isEmpty() ? QString("modrinth") : source;
+    o.id = id;
+    o.type = type;
+    const QString inst = m_dInstId;
+    if (!inst.isEmpty()) {
+        if (auto* in = APPLICATION->instances()->getInstanceById(inst)) {
+            o.mc = mcVersionOfInstance(in);
+            o.loader = loaderOfInstance(in);
+        }
+    }
+    const bool cf = o.source == "curseforge";
+    if (!cf && (type == "mod" || type == "resourcepack" || type == "shader")) {
+        o.installVersion = [this, type, inst](const QJsonObject& v, const std::function<void(bool)>& done) {
+            QString target = inst;
+            if (target.isEmpty())
+                target = pickInstance();
+            auto* in = target.isEmpty() ? nullptr : APPLICATION->instances()->getInstanceById(target);
+            if (!in) {
+                done(false);
+                return;
+            }
+            const QString dir = type == "mod" ? in->modsRoot() : (type == "resourcepack" ? in->resourcePacksDir() : in->shaderPacksDir());
+            downloadVersionFile(v, dir, [this, done](bool ok, const QString& msg) {
+                toast(ok ? tr("Version instalada.") : msg);
+                if (ok)
+                    m_installed.clear();
+                done(ok);
+            });
+        };
+    }
+    o.installLatest = [this, id, type, inst, cf](const QString& title) {
+        if (type == "modpack") {
+            if (cf)
+                installCurseForgeModpack(id, title, QString());
+            else
+                installModpack(id, title);
+            return;
+        }
+        QString target = inst;
+        if (target.isEmpty())
+            target = pickInstance();
+        if (target.isEmpty())
+            return;
+        if (type == "datapack") {
+            installDatapack(id, target, title);
+            return;
+        }
+        if (cf)
+            installCurseForge(id, type, target, title, QString(), QString(), QString());
+        else
+            checkThenInstall(target, "mr:" + id, [this, id, type, target, title]() { installProject(id, type, target, title); });
+    };
+    o.openOther = [this, type](const QString& src, const QString& pid) { QTimer::singleShot(0, this, [this, src, pid, type]() { openProjectDetail(src, pid, "mod"); }); };
+    ProjectDialog dlg(o, this);
+    dlg.exec();
+}
+
+// Cambiar un archivo (mod, textura o shader) por otra version del mismo proyecto de Modrinth.
+void BloqueWindow::changeVersion(const QString& instId, const QString& path)
+{
+    auto* inst = APPLICATION->instances()->getInstanceById(instId);
+    if (!inst)
+        return;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        toast(tr("No pude leer el archivo."));
+        return;
+    }
+    const QString sha1 = QString::fromLatin1(QCryptographicHash::hash(f.readAll(), QCryptographicHash::Sha1).toHex());
+    f.close();
+    QJsonObject body;
+    body["hashes"] = QJsonArray{ sha1 };
+    body["algorithm"] = "sha1";
+    toast(tr("Buscando este archivo en Modrinth..."));
+    Http::get().post(QUrl("https://api.modrinth.com/v2/version_files"), QJsonDocument(body).toJson(QJsonDocument::Compact), this, [this, instId, path, sha1](const QJsonDocument& d) {
+        const QJsonObject ver = d.object().value(sha1).toObject();
+        if (ver.isEmpty()) {
+            toast(tr("Modrinth no reconoce este archivo: no puedo ofrecer otras versiones."));
+            return;
+        }
+        auto* in = APPLICATION->instances()->getInstanceById(instId);
+        if (!in)
+            return;
+        ProjectDialog::Options o;
+        o.source = "modrinth";
+        o.id = ver.value("project_id").toString();
+        o.type = path.contains("shaderpacks", Qt::CaseInsensitive) ? "shader" : (path.contains("resourcepacks", Qt::CaseInsensitive) ? "resourcepack" : "mod");
+        o.mc = mcVersionOfInstance(in);
+        o.loader = loaderOfInstance(in);
+        o.currentVersionId = ver.value("id").toString();
+        o.replaceMode = true;
+        o.installVersion = [this, instId, path](const QJsonObject& v, const std::function<void(bool)>& done) {
+            QString newName;
+            for (const QJsonValue& fv : v.value("files").toArray()) {
+                const QJsonObject fo = fv.toObject();
+                if (newName.isEmpty() || fo.value("primary").toBool())
+                    newName = fo.value("filename").toString();
+            }
+            const QString dir = QFileInfo(path).absolutePath();
+            downloadVersionFile(v, dir, [this, instId, path, newName, done](bool ok, const QString& msg) {
+                if (ok) {
+                    if (newName != QFileInfo(path).fileName() && !QFile::moveToTrash(path))
+                        QFile::remove(path);  // la version anterior se quita para que no queden las dos
+                    m_installed.clear();
+                    m_instPage->setInstance(instId);
+                    toast(tr("Version cambiada."));
+                } else {
+                    toast(msg);
+                }
+                done(ok);
+            });
+        };
+        ProjectDialog dlg(o, this);
+        dlg.exec();
+    });
+}
+
+void BloqueWindow::checkDependencies(const QString& instId)
+{
+    auto* inst = APPLICATION->instances()->getInstanceById(instId);
+    if (!inst)
+        return;
+    QStringList jars;
+    const QFileInfoList list = QDir(inst->modsRoot()).entryInfoList(QStringList() << "*.jar", QDir::Files);
+    for (const QFileInfo& fi : list)
+        jars << fi.absoluteFilePath();
+    if (jars.isEmpty()) {
+        toast(tr("Esta instancia no tiene mods."));
+        return;
+    }
+    toast(tr("Revisando %1 mods...").arg(jars.size()));
+    auto* watcher = new QFutureWatcher<QList<ModInfo>>(this);
+    connect(watcher, &QFutureWatcher<QList<ModInfo>>::finished, this, [this, watcher, instId, total = int(jars.size())]() {
+        const QList<ModInfo> mods = watcher->result();
+        watcher->deleteLater();
+        const QList<DepIssue> issues = analyzeMods(mods);
+        DepsDialog dlg(total, issues, this, [this, instId](const QString& dep) {
+            Http::get().json(QUrl("https://api.modrinth.com/v2/project/" + QString::fromLatin1(QUrl::toPercentEncoding(dep))), this, [this, instId, dep](const QJsonDocument& d) {
+                const QJsonObject p = d.object();
+                if (p.value("id").toString().isEmpty()) {  // no se encontro por nombre: se abre la busqueda
+                    toast(tr("No lo encuentro por nombre: lo busco en Descubrir."));
+                    m_dInstId = instId;
+                    if (auto* in = APPLICATION->instances()->getInstanceById(instId)) {
+                        m_dTargetLabel->setText(tr("Anadiendo contenido a: <b>%1</b>").arg(in->name().toHtmlEscaped()));
+                        m_dTargetRow->show();
+                    }
+                    m_dSearch->setText(dep);
+                    go(PageDiscover);
+                    loadDiscover(true);
+                    return;
+                }
+                installProject(p.value("id").toString(), "mod", instId, p.value("title").toString());
+            });
+        });
+        dlg.exec();
+    });
+    watcher->setFuture(QtConcurrent::run([jars]() {
+        QList<ModInfo> out;
+        for (const QString& j : jars)
+            out << readModInfo(j);
+        return out;
+    }));
+}
+
+void BloqueWindow::openServers(const QString& id)
+{
+    if (!APPLICATION->instances()->getInstanceById(id))
+        return;
+    ServersDialog dlg(id, this, [this](const QString& instId, const QString& address) {
+        QTimer::singleShot(0, this, [this, instId, address]() { joinServer(instId, address); });
+    });
+    dlg.exec();
+}
+
+void BloqueWindow::joinServer(const QString& instId, const QString& address)
+{
+    auto* inst = APPLICATION->instances()->getInstanceById(instId);
+    if (!inst)
+        return;
+    if (inst->isRunning()) {
+        toast(tr("Esa instancia ya esta abierta."));
+        return;
+    }
+    auto target = std::make_shared<MinecraftTarget>(MinecraftTarget::parse(address, false));
+    APPLICATION->launch(inst, LaunchMode::Normal, target);
+    toast(tr("Entrando a %1...").arg(address));
+}
+
+// Data packs de Modrinth: se instalan dentro de un mundo (carpeta datapacks del mundo)
+void BloqueWindow::installDatapack(const QString& projectId, const QString& instId, const QString& name)
+{
+    auto* inst = APPLICATION->instances()->getInstanceById(instId);
+    if (!inst)
+        return;
+    const QString saves = QDir(inst->gameRoot()).filePath("saves");
+    QStringList worlds;
+    const QFileInfoList dirs = QDir(saves).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
+    for (const QFileInfo& fi : dirs) {
+        if (QFileInfo::exists(QDir(fi.absoluteFilePath()).filePath("level.dat")))
+            worlds << fi.fileName();
+    }
+    if (worlds.isEmpty()) {
+        toast(tr("Esta instancia no tiene mundos: crea uno y vuelve a intentarlo."));
+        return;
+    }
+    QString world = worlds.first();
+    if (worlds.size() > 1) {
+        QMenu menu(this);
+        for (const QString& w : worlds)
+            menu.addAction(w)->setData(w);
+        QAction* a = menu.exec(QCursor::pos());
+        if (!a)
+            return;
+        world = a->data().toString();
+    }
+    const QString dir = QDir(saves).filePath(world + "/datapacks");
+    const QString mc = mcVersionOfInstance(inst);
+    QUrl url("https://api.modrinth.com/v2/project/" + projectId + "/version");
+    QUrlQuery q;
+    q.addQueryItem("loaders", "[\"datapack\"]");
+    if (!mc.isEmpty())
+        q.addQueryItem("game_versions", "[\"" + mc + "\"]");
+    url.setQuery(q);
+    toast(tr("Descargando \"%1\"...").arg(name));
+    Http::get().json(url, this, [this, dir, name, world](const QJsonDocument& d) {
+        const QJsonArray arr = d.array();
+        if (arr.isEmpty()) {
+            toast(tr("No hay una version de \"%1\" para esa version de Minecraft.").arg(name));
+            return;
+        }
+        downloadVersionFile(arr.first().toObject(), dir, [this, name, world](bool ok, const QString& msg) {
+            toast(ok ? tr("\"%1\" instalado en el mundo \"%2\".").arg(name, world) : msg);
+        });
+    });
 }

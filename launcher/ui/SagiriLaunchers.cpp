@@ -466,4 +466,131 @@ QString linkModrinthProfile(const ExternalInstance& e)
     return QString();
 }
 
+// ------------------------------------------------------------ CurseForge App, ATLauncher y GDLauncher
+namespace {
+QSet<QString> linkedPathSet()
+{
+    QSet<QString> s;
+    auto* list = APPLICATION->instances();
+    for (int i = 0; i < list->count(); ++i) {
+        const QString l = readFirstLine(QDir(list->at(i)->instanceRoot()).filePath("sagiri-link.txt"));
+        if (!l.isEmpty())
+            s.insert(canon(l));
+    }
+    return s;
+}
+
+// "fabric-0.15.7-1.20.1" -> cargador fabric, version 0.15.7
+void splitLoader(const QString& raw, const QString& mc, QString* loader, QString* version)
+{
+    const int dash = raw.indexOf('-');
+    if (dash < 0)
+        return;
+    *loader = raw.left(dash).toLower();
+    QString v = raw.mid(dash + 1);
+    if (!mc.isEmpty() && v.endsWith("-" + mc))
+        v.chop(mc.size() + 1);
+    if (!mc.isEmpty() && v.startsWith(mc + "-"))
+        v = v.mid(mc.size() + 1);
+    *version = v;
+}
+}  // namespace
+
+QList<ExternalInstance> scanCurseForge()
+{
+    QList<ExternalInstance> out;
+    QStringList roots;
+    const QString custom = Config::get().value("curseforge_dir").toString();
+    if (!custom.isEmpty())
+        roots << custom;
+    roots << QDir::homePath() + "/curseforge/minecraft/Instances";
+    const QSet<QString> linked = linkedPathSet();
+    QSet<QString> seen;
+    for (const QString& root : roots) {
+        const QFileInfoList dirs = QDir(root).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QFileInfo& fi : dirs) {
+            QFile f(QDir(fi.absoluteFilePath()).filePath("minecraftinstance.json"));
+            if (!f.open(QIODevice::ReadOnly))
+                continue;
+            const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+            ExternalInstance e;
+            e.path = fi.absoluteFilePath();
+            if (seen.contains(canon(e.path)))
+                continue;
+            seen.insert(canon(e.path));
+            e.name = o.value("name").toString(fi.fileName());
+            const QJsonObject ml = o.value("baseModLoader").toObject();
+            e.mc = o.value("gameVersion").toString(ml.value("minecraftVersion").toString());
+            if (!ml.isEmpty())
+                splitLoader(ml.value("name").toString(), e.mc, &e.loader, &e.loaderVersion);
+            e.linked = linked.contains(canon(e.path));
+            out << e;
+        }
+    }
+    return out;
+}
+
+QList<ExternalInstance> scanATLauncher()
+{
+    QList<ExternalInstance> out;
+    QStringList roots;
+    const QString custom = Config::get().value("atlauncher_dir").toString();
+    if (!custom.isEmpty())
+        roots << custom + "/instances";
+    roots << roamingDir() + "/ATLauncher/instances";
+    const QSet<QString> linked = linkedPathSet();
+    QSet<QString> seen;
+    for (const QString& root : roots) {
+        const QFileInfoList dirs = QDir(root).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QFileInfo& fi : dirs) {
+            QFile f(QDir(fi.absoluteFilePath()).filePath("instance.json"));
+            if (!f.open(QIODevice::ReadOnly))
+                continue;
+            const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+            const QJsonObject launcher = o.value("launcher").toObject();
+            ExternalInstance e;
+            e.path = fi.absoluteFilePath();
+            if (seen.contains(canon(e.path)))
+                continue;
+            seen.insert(canon(e.path));
+            e.name = launcher.value("name").toString(fi.fileName());
+            e.mc = o.value("id").toString(o.value("minecraftVersion").toString(launcher.value("minecraftVersion").toString()));
+            const QJsonObject lv = launcher.value("loaderVersion").toObject();
+            e.loader = lv.value("type").toString().toLower();
+            e.loaderVersion = lv.value("version").toString();
+            e.linked = linked.contains(canon(e.path));
+            out << e;
+        }
+    }
+    return out;
+}
+
+QList<ExternalInstance> scanGDLauncher()
+{
+    QList<ExternalInstance> out;
+    const QString root = roamingDir() + "/gdlauncher_next/instances";
+    const QSet<QString> linked = linkedPathSet();
+    const QFileInfoList dirs = QDir(root).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QFileInfo& fi : dirs) {
+        QFile f(QDir(fi.absoluteFilePath()).filePath("config.json"));
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        const QJsonObject loader = QJsonDocument::fromJson(f.readAll()).object().value("loader").toObject();
+        ExternalInstance e;
+        const QString inner = QDir(fi.absoluteFilePath()).filePath("instance");
+        e.path = QFileInfo(inner).isDir() ? inner : fi.absoluteFilePath();
+        e.name = fi.fileName();
+        e.mc = loader.value("mcVersion").toString();
+        e.loader = loader.value("loaderType").toString().toLower();
+        e.loaderVersion = loader.value("loaderVersion").toString();
+        if (!e.mc.isEmpty() && e.loaderVersion.startsWith(e.mc + "-"))
+            e.loaderVersion = e.loaderVersion.mid(e.mc.size() + 1);
+        if (e.loader == "vanilla")
+            e.loader.clear();
+        e.linked = linked.contains(canon(e.path));
+        out << e;
+    }
+    return out;
+}
+
 }  // namespace Sagiri

@@ -214,6 +214,8 @@ InstancePage::InstancePage(QWidget* parent) : QWidget(parent)
         QAction* settingsAct = menu.addAction(Sagiri::icon("gear", Qt::white, 18), tr("Ajustes de la instancia"));
         QAction* worldsAct = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Mundos y copias de seguridad"));
         QAction* logsAct = menu.addAction(Sagiri::icon("news", Qt::white, 18), tr("Registro del juego en vivo"));
+        QAction* serversAct = menu.addAction(Sagiri::icon("store", Qt::white, 18), tr("Servidores"));
+        QAction* depsAct = menu.addAction(Sagiri::icon("check", Qt::white, 18), tr("Revisar dependencias de los mods"));
         menu.addSeparator();
         QAction* selectAct = menu.addAction(Sagiri::icon("check", Qt::white, 18), tr("Seleccionar varios archivos"));
         QAction* exportAct = menu.addAction(Sagiri::icon("download", Qt::white, 18), tr("Exportar como modpack (.mrpack)"));
@@ -237,6 +239,10 @@ InstancePage::InstancePage(QWidget* parent) : QWidget(parent)
             emit worldsRequested(m_id);
         } else if (chosen == logsAct) {
             emit logsRequested(m_id);
+        } else if (chosen == serversAct) {
+            emit serversRequested(m_id);
+        } else if (chosen == depsAct) {
+            emit depsRequested(m_id);
         } else if (chosen == settingsAct) {
             emit settingsRequested(m_id);
         } else if (chosen == exportAct) {
@@ -2978,6 +2984,64 @@ void OtherLaunchersPage::linkAll()
     rescan();
 }
 
+namespace {
+// Secciones de CurseForge, ATLauncher y GDLauncher en la pagina "Otros launchers" (solo salen las que estan instaladas).
+void addMoreLauncherSections(QVBoxLayout* list, int& idx, const std::function<void(const QString&)>& toast, const std::function<void()>& changed, const std::function<void()>& rescan)
+{
+    struct Src {
+        QString title;
+        QList<Sagiri::ExternalInstance> items;
+    };
+    const Src sources[] = { { QObject::tr("CurseForge App"), Sagiri::scanCurseForge() },
+                            { QObject::tr("ATLauncher"), Sagiri::scanATLauncher() },
+                            { QObject::tr("GDLauncher"), Sagiri::scanGDLauncher() } };
+    for (const Src& s : sources) {
+        if (s.items.isEmpty())
+            continue;
+        list->addWidget(new QLabel(QString("<h2>%1</h2>").arg(s.title.toHtmlEscaped())));
+        for (const auto& m : s.items) {
+            auto* f = new Sagiri::GlassFrame();
+            f->setObjectName("card");
+            auto* h = new QHBoxLayout(f);
+            h->setContentsMargins(16, 12, 16, 12);
+            h->setSpacing(14);
+            auto* ic = new QLabel(f);
+            ic->setFixedSize(48, 48);
+            ic->setAlignment(Qt::AlignCenter);
+            ic->setPixmap(Sagiri::icon("box", QColor(255, 255, 255, 150), 30).pixmap(30, 30));
+            ic->setStyleSheet("background:rgba(255,255,255,0.07);border-radius:10px;");
+            h->addWidget(ic);
+            auto* col = new QVBoxLayout();
+            col->addWidget(new QLabel(QString("<b>%1</b>").arg(m.name.toHtmlEscaped()), f));
+            QString info = QString(m.loader.isEmpty() ? "vanilla" : m.loader.toLatin1().constData()) + " " + m.mc;
+            if (!m.loader.isEmpty() && !m.loaderVersion.isEmpty())
+                info += " (" + m.loaderVersion + ")";
+            if (m.mc.isEmpty())
+                info = QObject::tr("Version desconocida");
+            auto* subL = new QLabel(info.trimmed(), f);
+            subL->setStyleSheet("color:#9aa7c7;");
+            col->addWidget(subL);
+            h->addLayout(col, 1);
+            if (m.linked) {
+                auto* done = new QLabel(QObject::tr("Ya esta en tu biblioteca"), f);
+                done->setStyleSheet("color:#9aa7c7;");
+                h->addWidget(done);
+            } else {
+                const Sagiri::ExternalInstance copy = m;
+                h->addWidget(Sagiri::makeButton(f, QObject::tr("Vincular"), true, [copy, toast, changed, rescan]() {
+                    const QString err = Sagiri::linkModrinthProfile(copy);
+                    toast(err.isEmpty() ? QObject::tr("\"%1\" vinculada.").arg(copy.name) : err);
+                    changed();
+                    rescan();
+                }, "plus"));
+            }
+            list->addWidget(f);
+            Sagiri::fadeIn(f, qMin(idx++ * 40, 300));
+        }
+    }
+}
+}  // namespace
+
 void OtherLaunchersPage::rebuild()
 {
     Sagiri::clearLayout(m_list);
@@ -3021,6 +3085,7 @@ void OtherLaunchersPage::rebuild()
         m_list->addWidget(f);
         Sagiri::fadeIn(f, qMin(idx++ * 40, 300));
     }
+    addMoreLauncherSections(m_list, idx, [this](const QString& t) { emit toast(t); }, [this]() { emit changed(); }, [this]() { rescan(); });
     section(tr("Modrinth App"));
     if (m_scan.modrinthDir.isEmpty()) {
         auto* none = new QLabel(tr("No encontre la app de Modrinth. Usa \"Elegir carpeta...\" y elige su carpeta de datos (la que tiene app.db)."));
@@ -3842,6 +3907,15 @@ void InstancePage::addExtras()
         cb->setVisible(m_selecting);
         connect(cb, &QCheckBox::toggled, this, [this]() { updateSelCount(); });
         hl->insertWidget(0, cb);
+        auto* vb = new QPushButton(f);  // cambiar de version (Modrinth)
+        vb->setObjectName("rowVersions");
+        vb->setIcon(Sagiri::icon("refresh", Qt::white, 16));
+        vb->setFixedSize(34, 34);
+        vb->setCursor(Qt::PointingHandCursor);
+        vb->setToolTip(tr("Elegir otra version"));
+        const QString vpath = f->property("path").toString();
+        connect(vb, &QPushButton::clicked, this, [this, vpath]() { emit versionsRequested(m_id, vpath); });
+        hl->insertWidget(qMax(0, int(hl->count()) - 2), vb);
     }
     updateSelCount();
 }

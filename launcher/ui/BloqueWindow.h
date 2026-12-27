@@ -102,6 +102,12 @@ class BloqueWindow : public QMainWindow {
     void exportMrpack(const QString& id);
     void moveToGroup(const QString& id, const QString& group);
     void applyCustomGroups();
+    void openProjectDetail(const QString& source, const QString& id, const QString& type);
+    void changeVersion(const QString& instId, const QString& path);
+    void checkDependencies(const QString& instId);
+    void openServers(const QString& id);
+    void joinServer(const QString& instId, const QString& address);
+    void installDatapack(const QString& projectId, const QString& instId, const QString& name);
     void detectGames();
     void addGameCards();
     void loadInstalled(const QString& instId, const std::function<void()>& done);
