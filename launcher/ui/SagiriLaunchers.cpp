@@ -18,6 +18,7 @@
 #include <QSqlRecord>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QVersionNumber>
 
 #include "Application.h"
 #include "BaseInstance.h"
@@ -236,8 +237,50 @@ int ExternalScan::pending() const
     return n;
 }
 
+// Arregla instancias vinculadas creadas antes: se quita el componente "intermediary" escrito a mano para Minecraft 26 o mas nuevo
+// (no existe y la instancia no cargaba). Prism lo agrega solo cuando el cargador lo necesita.
+static void fixLinkedPacks()
+{
+    auto* list = APPLICATION->instances();
+    for (int i = 0; i < list->count(); ++i) {
+        const QString root = list->at(i)->instanceRoot();
+        if (!QFileInfo::exists(QDir(root).filePath("sagiri-link.txt")))
+            continue;
+        QFile f(QDir(root).filePath("mmc-pack.json"));
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
+        f.close();
+        const QJsonArray comps = obj.value("components").toArray();
+        QString mc;
+        for (const QJsonValue& v : comps) {
+            if (v.toObject().value("uid").toString() == "net.minecraft")
+                mc = v.toObject().value("version").toString();
+        }
+        if (QVersionNumber::fromString(mc).majorVersion() < 26)
+            continue;
+        QJsonArray keep;
+        bool changed = false;
+        for (const QJsonValue& v : comps) {
+            if (v.toObject().value("uid").toString() == "net.fabricmc.intermediary") {
+                changed = true;
+                continue;
+            }
+            keep.append(v);
+        }
+        if (!changed)
+            continue;
+        obj["components"] = keep;
+        if (f.open(QIODevice::WriteOnly)) {
+            f.write(QJsonDocument(obj).toJson());
+            f.close();
+        }
+    }
+}
+
 ExternalScan scanExternal()
 {
+    fixLinkedPacks();
     ExternalScan sc;
     const QString roam = roamingDir();
     const QString ours = canon(ownInstanceDir());
@@ -348,7 +391,9 @@ void unlinkIfLink(const QString& path)
 QString linkModrinthProfile(const ExternalInstance& e)
 {
     if (e.mc.isEmpty())
-        return QObject::tr("No se conoce la version de Minecraft de este perfil.");
+        return QObject::tr("No se conoce la version de Minecraft de este perfil: abrelo una vez en Modrinth y pulsa Buscar de nuevo.");
+    if (!e.loader.isEmpty() && e.loader != "vanilla" && e.loaderVersion.isEmpty())
+        return QObject::tr("No se conoce la version del cargador (%1) de este perfil.").arg(e.loader);
     const QString base = ownInstanceDir();
     const QString folder = slugOfName(e.name);
     QString full = QDir(base).filePath(folder);
@@ -379,13 +424,7 @@ QString linkModrinthProfile(const ExternalInstance& e)
     else if (e.loader == "neoforge")
         uid = "net.neoforged";
     if (!uid.isEmpty() && !e.loaderVersion.isEmpty()) {
-        if (uid == "net.fabricmc.fabric-loader" || uid == "org.quiltmc.quilt-loader") {
-            QJsonObject inter;
-            inter["uid"] = "net.fabricmc.intermediary";
-            inter["version"] = e.mc;
-            inter["dependencyOnly"] = true;
-            comps.append(inter);
-        }
+        // (el componente intermediary lo agrega Prism solo si hace falta: para Minecraft 26 en adelante no existe)
         QJsonObject lc;
         lc["uid"] = uid;
         lc["version"] = e.loaderVersion;

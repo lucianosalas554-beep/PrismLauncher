@@ -1286,7 +1286,7 @@ QWidget* BloqueWindow::makeSettings()
     auto* abl = new QVBoxLayout(ab);
     abl->setAlignment(Qt::AlignTop);
     abl->addWidget(new QLabel(tr("<h3>SagiriPrism</h3><p>Hecho sobre Prism Launcher (GPL-3.0). Uso personal.</p>")));
-    auto* verLabel = new QLabel(tr("<b>Version de SagiriPrism:</b> Actualizacion 9<br><span style='color:#9aa7c7'>Compilado el %1 a las %2</span>")
+    auto* verLabel = new QLabel(tr("<b>Version de SagiriPrism:</b> Actualizacion 10<br><span style='color:#9aa7c7'>Compilado el %1 a las %2</span>")
                                     .arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)),
                                 ab);
     verLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -1379,10 +1379,11 @@ BloqueWindow::BloqueWindow(MainWindow* classicWindow) : m_classic(classicWindow)
     logoIcon->setPixmap(Sagiri::appIcon().pixmap(26, 26));
     m_logo = new QLabel("SagiriPrism", top);
     m_logo->setStyleSheet("font-size:18px;font-weight:800;padding:0;");
-    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 9 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
-    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 9 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
-    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 9 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
-    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 9 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 10 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 10 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 10 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 10 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
+    m_logo->setToolTip(tr("SagiriPrism - Actualizacion 10 (compilado %1 %2)").arg(QString::fromLatin1(__DATE__), QString::fromLatin1(__TIME__)));
     th->addWidget(logoIcon);
     th->addWidget(m_logo);
     th->addSpacing(8);

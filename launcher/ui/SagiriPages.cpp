@@ -211,10 +211,11 @@ InstancePage::InstancePage(QWidget* parent) : QWidget(parent)
         QAction* dup = menu.addAction(Sagiri::icon("plus", Qt::white, 18), tr("Duplicar"));
         QAction* repair = menu.addAction(Sagiri::icon("refresh", Qt::white, 18), tr("Reparar archivos del juego"));
         menu.addSeparator();
-        QAction* worldsAct = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Mundos"));
-        QAction* logsAct = menu.addAction(Sagiri::icon("news", Qt::white, 18), tr("Registro del juego"));
-        QAction* selectAct = menu.addAction(Sagiri::icon("check", Qt::white, 18), tr("Seleccionar varios archivos"));
         QAction* settingsAct = menu.addAction(Sagiri::icon("gear", Qt::white, 18), tr("Ajustes de la instancia"));
+        QAction* worldsAct = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Mundos y copias de seguridad"));
+        QAction* logsAct = menu.addAction(Sagiri::icon("news", Qt::white, 18), tr("Registro del juego en vivo"));
+        menu.addSeparator();
+        QAction* selectAct = menu.addAction(Sagiri::icon("check", Qt::white, 18), tr("Seleccionar varios archivos"));
         QAction* exportAct = menu.addAction(Sagiri::icon("download", Qt::white, 18), tr("Exportar como modpack (.mrpack)"));
         menu.addSeparator();
         QAction* openDir = menu.addAction(Sagiri::icon("folder", Qt::white, 18), tr("Abrir carpeta"));
@@ -3054,6 +3055,12 @@ void OtherLaunchersPage::rebuild()
         auto* col = new QVBoxLayout();
         col->addWidget(new QLabel(QString("<b>%1</b>").arg(m.name.toHtmlEscaped()), f));
         QString sub = (m.loader.isEmpty() ? QString("vanilla") : m.loader) + " " + m.mc;
+        if (!m.loader.isEmpty() && m.loader != "vanilla" && !m.loaderVersion.isEmpty())
+            sub += " (" + m.loaderVersion + ")";
+        if (m.mc.isEmpty())
+            sub = tr("Version desconocida: abre este perfil una vez en Modrinth y pulsa Buscar de nuevo");
+        else if (!m.loader.isEmpty() && m.loader != "vanilla" && m.loaderVersion.isEmpty())
+            sub += tr("  -  falta la version del cargador");
         auto* subL = new QLabel(sub.trimmed(), f);
         subL->setStyleSheet("color:#9aa7c7;");
         col->addWidget(subL);
@@ -3729,22 +3736,43 @@ void InstancePage::addLocationButtons()
 }
 
 // ------------------------------------------------------------------ botones extra de la instancia y seleccion multiple
+namespace {
+// Busca la fila (QHBoxLayout) que contiene un widget, aunque este dentro de otros contenedores.
+QHBoxLayout* findRowLayout(QLayout* l, QWidget* w)
+{
+    if (!l)
+        return nullptr;
+    if (auto* hb = qobject_cast<QHBoxLayout*>(l)) {
+        if (hb->indexOf(w) >= 0)
+            return hb;
+    }
+    for (int i = 0; i < l->count(); ++i) {
+        if (auto* r = findRowLayout(l->itemAt(i)->layout(), w))
+            return r;
+    }
+    for (int i = 0; i < l->count(); ++i) {
+        if (QWidget* cw = l->itemAt(i)->widget()) {
+            if (auto* r = findRowLayout(cw->layout(), w))
+                return r;
+        }
+    }
+    return nullptr;
+}
+}  // namespace
+
 void InstancePage::addExtras()
 {
-    // botones de la cabecera: Mundos, Registro y Seleccionar (si no se encuentra la cabecera, quedan en el menu de tres puntos)
-    if (!m_worldsBtn) {
-        QHBoxLayout* head = nullptr;
-        if (auto* top = layout()) {
-            for (int i = 0; i < top->count() && !head; ++i) {
-                if (auto* hl = qobject_cast<QHBoxLayout*>(top->itemAt(i)->layout())) {
-                    if (hl->indexOf(m_icon) >= 0)
-                        head = hl;
-                }
-            }
+    // Orden: el engranaje azul abre los ajustes de la instancia, "Seleccionar" va junto a los botones de la lista de contenido,
+    // y Mundos, Registro, Exportar y demas estan en el menu de tres puntos (Seleccionar varios archivos tambien).
+    if (auto* sb = findChild<Sagiri::SettingsButton*>()) {
+        if (!sb->property("rewired").toBool()) {
+            sb->setProperty("rewired", true);
+            QObject::disconnect(sb, &QAbstractButton::clicked, nullptr, nullptr);
+            connect(sb, &QAbstractButton::clicked, this, [this]() { emit settingsRequested(m_id); });
+            sb->setToolTip(tr("Ajustes de la instancia"));
         }
-        m_worldsBtn = Sagiri::makeButton(this, tr("Mundos"), false, [this]() { emit worldsRequested(m_id); }, "folder");
-        m_logsBtn = Sagiri::makeButton(this, tr("Registro"), false, [this]() { emit logsRequested(m_id); }, "news");
-        auto* settingsBtn = Sagiri::makeButton(this, tr("Ajustes"), false, [this]() { emit settingsRequested(m_id); }, "gear");
+    }
+    if (!m_selToggle) {
         m_selToggle = Sagiri::makeButton(this, tr("Seleccionar"), false, [this]() {
             m_selecting = !m_selecting;
             if (m_selBar)
@@ -3755,17 +3783,18 @@ void InstancePage::addExtras()
             }
             updateSelCount();
         }, "check");
-        if (head) {
-            head->addWidget(settingsBtn);
-            head->addWidget(m_worldsBtn);
-            head->addWidget(m_logsBtn);
-            head->addWidget(m_selToggle);
-        } else {
-            settingsBtn->hide();
-            m_worldsBtn->hide();
-            m_logsBtn->hide();
-            m_selToggle->hide();
+        QPushButton* anchorBtn = nullptr;
+        for (auto* b : findChildren<QPushButton*>()) {
+            if (b != m_selToggle && b->text().contains(tr("Cargar archivos"))) {
+                anchorBtn = b;
+                break;
+            }
         }
+        QHBoxLayout* bar = anchorBtn ? findRowLayout(layout(), anchorBtn) : nullptr;
+        if (bar)
+            bar->insertWidget(bar->indexOf(anchorBtn) + 1, m_selToggle);
+        else
+            m_selToggle->hide();  // sin fila conocida: queda en el menu de tres puntos
     }
     // barra de acciones de la seleccion (abajo)
     if (!m_selBar && layout()) {
