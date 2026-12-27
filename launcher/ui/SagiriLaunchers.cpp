@@ -332,7 +332,7 @@ ExternalScan scanExternal()
     if (QFileInfo::exists(mdir + "/app.db") || QDir(mdir + "/profiles").exists()) {
         sc.modrinthDir = mdir;
         sc.modrinth = readModrinthProfiles(mdir, &sc.modrinthError);
-        if (sc.modrinth.isEmpty()) {  // plan B: las carpetas de profiles\
+        if (sc.modrinth.isEmpty()) {  // plan B: las carpetas de profiles
             sc.modrinth = readModrinthFolders(mdir);
             if (!sc.modrinth.isEmpty() && !sc.modrinthError.isEmpty())
                 sc.modrinthError += QObject::tr(" (se muestran las carpetas de profiles; la version se deduce del registro de la ultima partida)");

@@ -3764,7 +3764,13 @@ void InstancePage::addExtras()
 {
     // Orden: el engranaje azul abre los ajustes de la instancia, "Seleccionar" va junto a los botones de la lista de contenido,
     // y Mundos, Registro, Exportar y demas estan en el menu de tres puntos (Seleccionar varios archivos tambien).
-    if (auto* sb = findChild<Sagiri::SettingsButton*>()) {
+    if (auto* sb = [this]() -> Sagiri::SettingsButton* {
+            for (auto* pb : findChildren<QPushButton*>()) {
+                if (auto* s = dynamic_cast<Sagiri::SettingsButton*>(pb))
+                    return s;
+            }
+            return nullptr;
+        }()) {
         if (!sb->property("rewired").toBool()) {
             sb->setProperty("rewired", true);
             QObject::disconnect(sb, &QAbstractButton::clicked, nullptr, nullptr);
